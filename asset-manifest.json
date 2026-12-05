@@ -1,13 +1,13 @@
 {
   "files": {
-    "main.css": "/health-peek/static/css/main.f94a5439.css",
-    "main.js": "/health-peek/static/js/main.5b7c55a3.js",
+    "main.css": "/health-peek/static/css/main.d0c53d6c.css",
+    "main.js": "/health-peek/static/js/main.6a6aaa15.js",
     "index.html": "/health-peek/index.html",
-    "main.f94a5439.css.map": "/health-peek/static/css/main.f94a5439.css.map",
-    "main.5b7c55a3.js.map": "/health-peek/static/js/main.5b7c55a3.js.map"
+    "main.d0c53d6c.css.map": "/health-peek/static/css/main.d0c53d6c.css.map",
+    "main.6a6aaa15.js.map": "/health-peek/static/js/main.6a6aaa15.js.map"
   },
   "entrypoints": [
-    "static/css/main.f94a5439.css",
-    "static/js/main.5b7c55a3.js"
+    "static/css/main.d0c53d6c.css",
+    "static/js/main.6a6aaa15.js"
   ]
 }
