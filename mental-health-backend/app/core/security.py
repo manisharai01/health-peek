@@ -4,6 +4,7 @@ from jose import JWTError, jwt
 from datetime import datetime, timedelta
 from typing import Optional
 import hashlib
+import hmac
 import secrets
 from .config import settings
 
@@ -29,7 +30,7 @@ def verify_token(token: str) -> dict:
     except JWTError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Could not validate credentials"
+            detail="Your session has expired. Please sign in again."
         )
 
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
@@ -60,6 +61,7 @@ def verify_password(password: str, hashed: str) -> bool:
     """Verify password against hash"""
     try:
         salt, pwd_hash = hashed.split('$')
-        return hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('utf-8'), 100000).hex() == pwd_hash
-    except ValueError:
+        candidate = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('utf-8'), 100000).hex()
+        return hmac.compare_digest(candidate, pwd_hash)  # constant time
+    except (ValueError, AttributeError):
         return False

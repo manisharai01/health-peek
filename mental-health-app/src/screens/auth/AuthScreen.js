@@ -5,8 +5,6 @@ import {
   TextInput,
   TouchableOpacity,
   StyleSheet,
-  KeyboardAvoidingView,
-  Platform,
   ScrollView,
   ActivityIndicator,
   Alert,
@@ -18,6 +16,9 @@ import {
 import LinearGradient from 'react-native-linear-gradient';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import { useAuth } from '../../context/AuthContext';
+import { KeyboardAvoider } from '../../components/CommonComponents';
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 import { FONTS, SPACING, RADIUS, SHADOWS } from '../../theme';
 import { useTheme } from '../../context/ThemeContext';
 
@@ -43,16 +44,21 @@ export default function AuthScreen() {
   }, [fadeAnim, slideAnim]);
 
   const handleSubmit = async () => {
-    if (!email.trim() || !password.trim()) {
-      Alert.alert('Error', 'Please fill in all required fields');
+    if (loading) return;
+    if (!email.trim() || !password) {
+      Alert.alert('Missing details', 'Please enter your email and password.');
+      return;
+    }
+    if (!EMAIL_PATTERN.test(email.trim())) {
+      Alert.alert('Check your email', 'Please enter a valid email address, like name@example.com.');
       return;
     }
     if (!isLogin && !name.trim()) {
-      Alert.alert('Error', 'Please enter your name');
+      Alert.alert('Missing name', 'Please enter your name.');
       return;
     }
-    if (password.length < 6) {
-      Alert.alert('Error', 'Password must be at least 6 characters');
+    if (!isLogin && password.length < 6) {
+      Alert.alert('Password too short', 'Your password must be at least 6 characters.');
       return;
     }
 
@@ -65,8 +71,8 @@ export default function AuthScreen() {
       }
     } catch (error) {
       Alert.alert(
-        'Error',
-        error.message || (isLogin ? 'Login failed' : 'Registration failed')
+        isLogin ? "Couldn't sign in" : "Couldn't create your account",
+        error.message || 'Please try again.',
       );
     } finally {
       setLoading(false);
@@ -76,11 +82,7 @@ export default function AuthScreen() {
   return (
     <View style={styles.container}>
       <StatusBar barStyle="light-content" backgroundColor={COLORS.darkBg} />
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={0}
-      >
+      <KeyboardAvoider style={styles.flex1}>
         <ScrollView
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
@@ -182,6 +184,10 @@ export default function AuthScreen() {
                     placeholder="Enter your name"
                     placeholderTextColor={COLORS.textLight}
                     autoCapitalize="words"
+                    autoComplete="name"
+                    textContentType="name"
+                    maxLength={100}
+                    returnKeyType="next"
                   />
                 </View>
               </View>
@@ -201,6 +207,10 @@ export default function AuthScreen() {
                   keyboardType="email-address"
                   autoCapitalize="none"
                   autoCorrect={false}
+                  autoComplete="email"
+                  textContentType="emailAddress"
+                  maxLength={254}
+                  returnKeyType="next"
                 />
               </View>
             </View>
@@ -214,9 +224,16 @@ export default function AuthScreen() {
                   style={styles.input}
                   value={password}
                   onChangeText={setPassword}
-                  placeholder="Min 6 characters"
+                  placeholder={isLogin ? 'Your password' : 'At least 6 characters'}
                   placeholderTextColor={COLORS.textLight}
                   secureTextEntry
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  autoComplete={isLogin ? 'password' : 'new-password'}
+                  textContentType={isLogin ? 'password' : 'newPassword'}
+                  maxLength={128}
+                  returnKeyType="go"
+                  onSubmitEditing={handleSubmit}
                 />
               </View>
             </View>
@@ -260,17 +277,18 @@ export default function AuthScreen() {
             <View style={styles.privacyRow}>
               <MaterialIcons name="security" size={14} color={COLORS.textLight} style={{ marginRight: 6 }} />
               <Text style={styles.privacyNote}>
-                Your data is processed locally and securely
+                Encrypted in transit and stored securely on our server. Only you can see your analyses.
               </Text>
             </View>
           </View>
         </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAvoider>
     </View>
   );
 }
 
 const makeStyles = (COLORS, GRADIENTS) => StyleSheet.create({
+  flex1: { flex: 1 },
   container: {
     flex: 1,
     backgroundColor: COLORS.darkBg,

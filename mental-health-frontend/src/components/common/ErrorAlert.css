@@ -35,6 +35,12 @@
   color: #0c5460;
 }
 
+.error-alert--success {
+  background-color: #d1fae5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+}
+
 .error-alert__content {
   display: flex;
   align-items: flex-start;
@@ -112,4 +118,21 @@
   .error-alert__message {
     font-size: 13px;
   }
+}
+[data-theme="dark"] .error-alert.error-alert--success {
+  background: rgba(52, 211, 153, 0.12) !important;
+  color: #6ee7b7 !important;
+  border-color: rgba(52, 211, 153, 0.35) !important;
+}
+
+[data-theme="dark"] .error-alert.error-alert--info {
+  background: rgba(96, 165, 250, 0.12) !important;
+  color: #93c5fd !important;
+  border-color: rgba(96, 165, 250, 0.35) !important;
+}
+
+[data-theme="dark"] .error-alert.error-alert--warning {
+  background: rgba(251, 191, 36, 0.12) !important;
+  color: #fcd34d !important;
+  border-color: rgba(251, 191, 36, 0.35) !important;
 }

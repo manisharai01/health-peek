@@ -11,89 +11,73 @@ export const useAnalysis = () => {
   return context;
 };
 
+const MAX_LOCAL_ITEMS = 100;
+
 export const AnalysisProvider = ({ children }) => {
   const [analysisHistory, setAnalysisHistory] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  // Load analysis history from backend
+  // Load analysis history (single + voice analyses) from the backend
   const loadAnalysisHistory = useCallback(async (limit = 50) => {
     setIsLoading(true);
     setError(null);
     try {
       const response = await analysisService.getAnalysisHistory(limit);
-      const history = response.analyses || response || [];
-      setAnalysisHistory(Array.isArray(history) ? history : []);
+      const history = Array.isArray(response?.analyses) ? response.analyses : Array.isArray(response) ? response : [];
+      setAnalysisHistory(history);
       return history;
-    } catch (error) {
-      console.error('Failed to load analysis history:', error);
-      setError(error.message);
-      setAnalysisHistory([]);
+    } catch (err) {
+      setError(err?.message || 'Could not load your analysis history.');
       return [];
     } finally {
       setIsLoading(false);
     }
   }, []);
 
-  // Add new analysis to history (both local and backend)
-  const addAnalysis = useCallback(async (message, analysisResult) => {
-    try {
-      // The analysis is already saved to backend by the analysis service
-      // We just need to add it to local state for immediate UI update
-      const newEntry = {
-        analysis_id: analysisResult.analysis_id,
-        message: message,
-        sentiment: analysisResult.sentiment,
-        confidence: analysisResult.confidence,
-        emotions: analysisResult.emotions,
-        emoji_analysis: analysisResult.emoji_analysis,
-        timestamp: analysisResult.timestamp || new Date().toISOString(),
-        created_at: analysisResult.timestamp || new Date().toISOString()
-      };
+  // The analysis is already saved by the backend; this only updates the list immediately
+  const addAnalysis = useCallback((message, analysisResult, extra = {}) => {
+    if (!analysisResult) return null;
+    const now = new Date().toISOString();
+    const newEntry = {
+      id: analysisResult.analysis_id,
+      analysis_id: analysisResult.analysis_id,
+      message,
+      sentiment: analysisResult.sentiment,
+      confidence: analysisResult.confidence,
+      emotions: analysisResult.emotions,
+      emoji_analysis: analysisResult.emoji_analysis,
+      scores: analysisResult.scores,
+      risk: analysisResult.risk,
+      language: analysisResult.language,
+      source: extra.source || analysisResult.source,
+      timestamp: analysisResult.timestamp || now,
+      created_at: analysisResult.timestamp || now,
+    };
 
-      setAnalysisHistory(prev => {
-        const prevArray = Array.isArray(prev) ? prev : [];
-        // Check if this analysis already exists (avoid duplicates)
-        const exists = prevArray.some(item => item.analysis_id === newEntry.analysis_id);
-        if (exists) {
-          return prevArray;
-        }
-        // Add to beginning and limit to prevent memory issues
-        return [newEntry, ...prevArray].slice(0, 100);
-      });
-
-      return newEntry;
-    } catch (error) {
-      console.error('Failed to add analysis to history:', error);
-      setError(error.message);
-      throw error;
-    }
+    setAnalysisHistory((prev) => {
+      const list = Array.isArray(prev) ? prev : [];
+      if (newEntry.analysis_id && list.some((item) => item.analysis_id === newEntry.analysis_id)) {
+        return list;
+      }
+      return [newEntry, ...list].slice(0, MAX_LOCAL_ITEMS);
+    });
+    return newEntry;
   }, []);
 
-  // Remove analysis from history
   const removeAnalysis = useCallback(async (analysisId) => {
-    try {
-      await analysisService.deleteAnalysis(analysisId);
-      setAnalysisHistory(prev => 
-        prev.filter(item => item.analysis_id !== analysisId)
-      );
-    } catch (error) {
-      console.error('Failed to remove analysis:', error);
-      setError(error.message);
-      throw error;
-    }
+    await analysisService.deleteAnalysis(analysisId);
+    setAnalysisHistory((prev) =>
+      prev.filter((item) => item.analysis_id !== analysisId && item.id !== analysisId)
+    );
   }, []);
 
-  // Clear all analysis history
   const clearHistory = useCallback(() => {
     setAnalysisHistory([]);
     setError(null);
   }, []);
 
-  // Refresh history (useful after navigation back to analyze page)
-  const refreshHistory = useCallback(async () => {
-    return await loadAnalysisHistory();
-  }, [loadAnalysisHistory]);
+  const refreshHistory = useCallback(() => loadAnalysisHistory(), [loadAnalysisHistory]);
 
   const value = {
     analysisHistory,
@@ -104,7 +88,7 @@ export const AnalysisProvider = ({ children }) => {
     removeAnalysis,
     clearHistory,
     refreshHistory,
-    setError
+    setError,
   };
 
   return (

@@ -22,6 +22,8 @@ import { AnalysisProvider } from './src/context/AnalysisContext';
 import { ThemeProvider, useTheme } from './src/context/ThemeContext';
 import AuthScreen from './src/screens/auth/AuthScreen';
 import AppNavigator from './src/navigation/AppNavigator';
+import { navigationRef } from './src/navigation/navigationRef';
+import { useShareIntentNavigation } from './src/hooks/useShareIntent';
 
 const { width } = Dimensions.get('window');
 
@@ -174,6 +176,8 @@ const splashStyles = StyleSheet.create({
 function AppContent() {
   const { user, loading } = useAuth();
   const { colors, mode } = useTheme();
+  // Chats shared from WhatsApp etc. open the Import screen once the user is signed in.
+  const checkForSharedChat = useShareIntentNavigation(!!user && !loading);
 
   if (loading) {
     return <SplashScreen />;
@@ -204,7 +208,7 @@ function AppContent() {
   return (
     <AnalysisProvider>
       <StatusBar barStyle={colors.statusBar} backgroundColor={colors.statusBarBg} />
-      <NavigationContainer theme={navTheme}>
+      <NavigationContainer ref={navigationRef} theme={navTheme} onReady={checkForSharedChat}>
         <AppNavigator />
       </NavigationContainer>
     </AnalysisProvider>

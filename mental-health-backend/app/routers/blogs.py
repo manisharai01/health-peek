@@ -1,36 +1,136 @@
 """
 Blog router for serving mental health blog articles.
 Supports admin CRUD operations with MongoDB storage,
-hardcoded fallback articles, and RSS feed aggregation.
+built-in articles (used by recommendations) and RSS feed aggregation.
 """
 
-from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
-from typing import List, Dict, Optional
-from datetime import datetime
-import logging
 import base64
+import json
+import logging
+from typing import Dict, Optional
 
-from app.data.blog_data import get_blog_by_id, get_all_blogs, get_blogs_by_category, get_blogs_by_tag
+from bson import ObjectId
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+
+from app.core.config import settings
 from app.core.database import get_database
 from app.core.security import get_current_user
+from app.data.blog_data import get_all_blogs, get_blog_by_id, get_blogs_by_category, get_blogs_by_tag
 from app.services.rss_service import fetch_mental_health_rss
+from app.services.user_service import normalize_email
+from app.utils.serialization import utc_iso, utcnow
 
 router = APIRouter(prefix="/blogs", tags=["blogs"])
 logger = logging.getLogger(__name__)
 
+MAX_TITLE = 200
+MAX_DESCRIPTION = 1000
+MAX_CONTENT = 100_000
+MAX_SECTIONS_JSON = 9_000_000         # sections may embed base64 images
+MAX_SECTION_IMAGE_CHARS = 2_900_000   # ~2 MB image as a data URI
+MAX_CATEGORY = 60
+LIST_LIMIT = 100
 
-async def _require_admin(current_user: dict):
-    """Check if the current user has admin role."""
+
+def _object_id(blog_id: str) -> ObjectId:
+    if not ObjectId.is_valid(blog_id):
+        raise HTTPException(status_code=404, detail="Blog not found")
+    return ObjectId(blog_id)
+
+
+async def _current_user_doc(current_user: dict) -> Optional[dict]:
     db = get_database()
-    user = await db.users.find_one({"email": current_user["email"]})
-    if not user or not user.get("is_admin", False):
+    user_id = current_user.get("user_id")
+    if user_id and ObjectId.is_valid(user_id):
+        return await db.users.find_one({"_id": ObjectId(user_id)}, {"password": 0})
+    return None
+
+
+def _is_admin(user: Optional[dict]) -> bool:
+    if not user:
+        return False
+    return bool(user.get("is_admin")) or normalize_email(user.get("email", "")) in settings.ADMIN_EMAILS
+
+
+async def _require_admin(current_user: dict) -> dict:
+    """Admins are users flagged is_admin in the database or listed in the ADMIN_EMAILS setting."""
+    user = await _current_user_doc(current_user)
+    if not _is_admin(user):
         raise HTTPException(status_code=403, detail="Admin access required")
     return user
 
 
+def _clean_text(value: str, field: str, limit: int, required: bool = False) -> str:
+    value = (value or "").strip()
+    if required and not value:
+        raise HTTPException(status_code=400, detail=f"{field} is required")
+    if len(value) > limit:
+        raise HTTPException(status_code=400, detail=f"{field} is too long (max {limit} characters)")
+    return value
+
+
+def _section_image(value) -> Optional[str]:
+    if not isinstance(value, str) or not value:
+        return None
+    if value.startswith("data:image/"):
+        if len(value) > MAX_SECTION_IMAGE_CHARS:
+            raise HTTPException(status_code=413, detail="A section image is too large (max 2 MB per image)")
+        return value
+    if value.startswith(("https://", "http://")) and len(value) <= 2000:
+        return value
+    return None
+
+
+def _parse_sections(sections_json: str) -> list:
+    """Sections are [{heading, body, image?, tips?}] (image = data URI or URL)."""
+    if not sections_json:
+        return []
+    if len(sections_json) > MAX_SECTIONS_JSON:
+        raise HTTPException(status_code=413, detail="The article is too large. Use fewer or smaller images.")
+    try:
+        sections = json.loads(sections_json)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Article sections are not valid JSON")
+    if not isinstance(sections, list):
+        raise HTTPException(status_code=400, detail="Article sections must be a list")
+    cleaned = []
+    for section in sections[:50]:
+        if not isinstance(section, dict):
+            continue
+        body = section.get("body", section.get("sectionDescription", section.get("content", "")))
+        item = {
+            "heading": str(section.get("heading") or "")[:MAX_TITLE],
+            "body": str(body or "")[:MAX_CONTENT],
+            "image": _section_image(section.get("image") or section.get("sectionImage")),
+        }
+        tips = section.get("tips")
+        if isinstance(tips, list):
+            item["tips"] = [str(t)[:500] for t in tips[:20] if str(t).strip()]
+        if item["heading"] or item["body"] or item["image"]:
+            cleaned.append(item)
+    return cleaned
+
+
+async def _read_cover(cover_image: Optional[UploadFile]) -> Optional[str]:
+    if not cover_image or not cover_image.filename:
+        return None
+    content_type = (cover_image.content_type or "").lower()
+    if not content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Cover image must be an image file")
+    img_bytes = await cover_image.read(settings.MAX_COVER_IMAGE_BYTES + 1)
+    if len(img_bytes) > settings.MAX_COVER_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Cover image is too large (max {settings.MAX_COVER_IMAGE_BYTES // (1024 * 1024)} MB)",
+        )
+    if not img_bytes:
+        return None
+    return f"data:{content_type};base64,{base64.b64encode(img_bytes).decode()}"
+
+
 @router.get("/rss")
 async def get_rss_articles():
-    """Get mental-health RSS feed articles as fallback content."""
+    """Mental-health articles from public RSS feeds (cached; curated fallback when feeds are unreachable)."""
     try:
         articles = await fetch_mental_health_rss()
         return {"success": True, "count": len(articles), "articles": articles}
@@ -41,11 +141,11 @@ async def get_rss_articles():
 
 @router.get("/admin-posts")
 async def list_admin_blogs():
-    """List all admin-posted blogs from MongoDB."""
+    """List admin-posted blogs from MongoDB (newest first)."""
     try:
         db = get_database()
         blogs = []
-        cursor = db.blog_posts.find().sort("created_at", -1)
+        cursor = db.blog_posts.find({}, {"liked_by": 0}).sort("created_at", -1).limit(LIST_LIMIT)
         async for doc in cursor:
             blogs.append(_serialize_blog(doc))
         return {"success": True, "count": len(blogs), "blogs": blogs}
@@ -57,18 +157,15 @@ async def list_admin_blogs():
 @router.get("/admin-posts/{blog_id}")
 async def get_admin_blog(blog_id: str):
     """Get a single admin blog post by ID."""
+    oid = _object_id(blog_id)
     try:
-        from bson import ObjectId
-        db = get_database()
-        doc = await db.blog_posts.find_one({"_id": ObjectId(blog_id)})
-        if not doc:
-            raise HTTPException(status_code=404, detail="Blog not found")
-        return {"success": True, "blog": _serialize_blog(doc)}
-    except HTTPException:
-        raise
+        doc = await get_database().blog_posts.find_one({"_id": oid}, {"liked_by": 0})
     except Exception as e:
         logger.error(f"Error fetching admin blog {blog_id}: {e}")
         raise HTTPException(status_code=500, detail="Failed to fetch blog")
+    if not doc:
+        raise HTTPException(status_code=404, detail="Blog not found")
+    return {"success": True, "blog": _serialize_blog(doc)}
 
 
 @router.post("/admin-posts")
@@ -82,35 +179,23 @@ async def create_blog(
     current_user: dict = Depends(get_current_user),
 ):
     """Create a new blog post (admin only)."""
-    import json as _json
-    await _require_admin(current_user)
-    db = get_database()
-
-    cover_image_data = None
-    if cover_image and cover_image.filename:
-        img_bytes = await cover_image.read()
-        content_type = cover_image.content_type or "image/jpeg"
-        cover_image_data = f"data:{content_type};base64,{base64.b64encode(img_bytes).decode()}"
-
-    try:
-        sections = _json.loads(sections_json) if sections_json else []
-    except Exception:
-        sections = []
-
+    admin = await _require_admin(current_user)
+    now = utcnow()
     blog_doc = {
-        "title": title,
-        "description": description,
-        "content": content,
-        "category": category,
-        "sections": sections,
-        "cover_image": cover_image_data,
-        "author_email": current_user["email"],
+        "title": _clean_text(title, "Title", MAX_TITLE, required=True),
+        "description": _clean_text(description, "Description", MAX_DESCRIPTION, required=True),
+        "content": _clean_text(content, "Content", MAX_CONTENT),
+        "category": _clean_text(category, "Category", MAX_CATEGORY) or "Mental Health",
+        "sections": _parse_sections(sections_json),
+        "cover_image": await _read_cover(cover_image),
+        "author_id": str(admin["_id"]),
+        "author_name": admin.get("full_name") or "Health Peek Team",
         "likes": 0,
-        "created_at": datetime.utcnow(),
-        "updated_at": datetime.utcnow(),
+        "liked_by": [],
+        "created_at": now,
+        "updated_at": now,
     }
-
-    result = await db.blog_posts.insert_one(blog_doc)
+    result = await get_database().blog_posts.insert_one(blog_doc)
     blog_doc["_id"] = result.inserted_id
     return {"success": True, "message": "Blog created", "blog": _serialize_blog(blog_doc)}
 
@@ -124,135 +209,106 @@ async def update_blog(
     category: str = Form("Mental Health"),
     sections_json: str = Form("[]"),
     cover_image: Optional[UploadFile] = File(None),
+    remove_cover: bool = Form(False),
     current_user: dict = Depends(get_current_user),
 ):
     """Update a blog post (admin only)."""
-    import json as _json
     await _require_admin(current_user)
-    from bson import ObjectId
+    oid = _object_id(blog_id)
     db = get_database()
 
-    try:
-        sections = _json.loads(sections_json) if sections_json else []
-    except Exception:
-        sections = []
-
     update_data = {
-        "title": title,
-        "description": description,
-        "content": content,
-        "category": category,
-        "sections": sections,
-        "updated_at": datetime.utcnow(),
+        "title": _clean_text(title, "Title", MAX_TITLE, required=True),
+        "description": _clean_text(description, "Description", MAX_DESCRIPTION, required=True),
+        "content": _clean_text(content, "Content", MAX_CONTENT),
+        "category": _clean_text(category, "Category", MAX_CATEGORY) or "Mental Health",
+        "sections": _parse_sections(sections_json),
+        "updated_at": utcnow(),
     }
+    cover = await _read_cover(cover_image)
+    if cover:
+        update_data["cover_image"] = cover
+    elif remove_cover:
+        update_data["cover_image"] = None
 
-    if cover_image and cover_image.filename:
-        img_bytes = await cover_image.read()
-        content_type = cover_image.content_type or "image/jpeg"
-        update_data["cover_image"] = f"data:{content_type};base64,{base64.b64encode(img_bytes).decode()}"
-
-    result = await db.blog_posts.update_one({"_id": ObjectId(blog_id)}, {"$set": update_data})
+    result = await db.blog_posts.update_one({"_id": oid}, {"$set": update_data})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Blog not found")
-
-    doc = await db.blog_posts.find_one({"_id": ObjectId(blog_id)})
+    doc = await db.blog_posts.find_one({"_id": oid}, {"liked_by": 0})
     return {"success": True, "message": "Blog updated", "blog": _serialize_blog(doc)}
 
 
 @router.delete("/admin-posts/{blog_id}")
-async def delete_blog(
-    blog_id: str,
-    current_user: dict = Depends(get_current_user),
-):
+async def delete_blog(blog_id: str, current_user: dict = Depends(get_current_user)):
     """Delete a blog post (admin only)."""
     await _require_admin(current_user)
-    from bson import ObjectId
-    db = get_database()
-    result = await db.blog_posts.delete_one({"_id": ObjectId(blog_id)})
+    result = await get_database().blog_posts.delete_one({"_id": _object_id(blog_id)})
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Blog not found")
     return {"success": True, "message": "Blog deleted"}
 
 
 @router.post("/admin-posts/{blog_id}/like")
-async def like_blog(blog_id: str):
-    """Increment like count on a blog post."""
-    from bson import ObjectId
+async def like_blog(blog_id: str, current_user: dict = Depends(get_current_user)):
+    """Like a blog post: one like per signed-in user (idempotent)."""
+    oid = _object_id(blog_id)
+    user_id = current_user["user_id"]
     db = get_database()
-    result = await db.blog_posts.update_one(
-        {"_id": ObjectId(blog_id)},
-        {"$inc": {"likes": 1}},
+    await db.blog_posts.update_one(
+        {"_id": oid, "liked_by": {"$ne": user_id}},
+        {"$addToSet": {"liked_by": user_id}, "$inc": {"likes": 1}},
     )
-    if result.matched_count == 0:
+    doc = await db.blog_posts.find_one({"_id": oid}, {"likes": 1})
+    if not doc:
         raise HTTPException(status_code=404, detail="Blog not found")
-    doc = await db.blog_posts.find_one({"_id": ObjectId(blog_id)})
-    return {"success": True, "likes": doc.get("likes", 0)}
+    return {"success": True, "likes": doc.get("likes", 0), "liked": True}
 
 
 @router.post("/make-admin")
-async def make_admin(
-    target_email: str = Form(...),
-    current_user: dict = Depends(get_current_user),
-):
-    """Promote a user to admin. If no admin exists yet, any authenticated user can become the first."""
-    db = get_database()
-    admin_count = await db.users.count_documents({"is_admin": True})
-    if admin_count > 0:
-        await _require_admin(current_user)
-
-    result = await db.users.update_one(
-        {"email": target_email},
-        {"$set": {"is_admin": True}},
-    )
+async def make_admin(target_email: str = Form(...), current_user: dict = Depends(get_current_user)):
+    """Promote a user to admin (admins only; the first admin comes from the ADMIN_EMAILS setting)."""
+    await _require_admin(current_user)
+    email = normalize_email(target_email)
+    result = await get_database().users.update_one({"email": email}, {"$set": {"is_admin": True}})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="User not found")
-    return {"success": True, "message": f"{target_email} is now an admin"}
+    return {"success": True, "message": f"{email} is now an admin"}
 
 
 @router.get("/check-admin")
 async def check_admin(current_user: dict = Depends(get_current_user)):
     """Check if the current user is an admin."""
-    db = get_database()
-    user = await db.users.find_one({"email": current_user["email"]})
-    is_admin = user.get("is_admin", False) if user else False
-    return {"success": True, "is_admin": is_admin}
+    user = await _current_user_doc(current_user)
+    return {"success": True, "is_admin": _is_admin(user)}
 
 
-# Legacy endpoints (hardcoded blog data for recommendations)
+# Built-in articles (used by recommendations)
+
+@router.get("/")
+async def list_blogs(category: Optional[str] = None, tag: Optional[str] = None) -> Dict:
+    """List built-in blog articles, optionally filtered."""
+    if category:
+        blogs = get_blogs_by_category(category)
+    elif tag:
+        blogs = get_blogs_by_tag(tag)
+    else:
+        blogs = get_all_blogs()
+    return {"success": True, "count": len(blogs), "blogs": blogs}
+
 
 @router.get("/{blog_id}")
 async def get_blog(blog_id: str) -> Dict:
-    """Get a specific blog article by ID (hardcoded data)."""
-    try:
-        blog = get_blog_by_id(blog_id)
-        if not blog:
-            raise HTTPException(status_code=404, detail=f"Blog article '{blog_id}' not found")
-        return {"success": True, "blog": blog}
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error fetching blog {blog_id}: {e}")
-        raise HTTPException(status_code=500, detail="Failed to fetch blog article")
-
-
-@router.get("/")
-async def list_blogs(category: str = None, tag: str = None) -> Dict:
-    """List all blog articles (hardcoded data), optionally filtered."""
-    try:
-        if category:
-            blogs = get_blogs_by_category(category)
-        elif tag:
-            blogs = get_blogs_by_tag(tag)
-        else:
-            blogs = get_all_blogs()
-        return {"success": True, "count": len(blogs), "blogs": blogs}
-    except Exception as e:
-        logger.error(f"Error listing blogs: {e}")
-        raise HTTPException(status_code=500, detail="Failed to list blog articles")
+    """Get a built-in blog article by ID."""
+    blog = get_blog_by_id(blog_id)
+    if not blog:
+        raise HTTPException(status_code=404, detail="Article not found")
+    return {"success": True, "blog": blog}
 
 
 def _serialize_blog(doc: dict) -> dict:
-    """Convert a MongoDB blog document to a JSON-safe dict."""
+    """Convert a MongoDB blog document to a JSON-safe dict (no author e-mail or liker IDs)."""
+    created = doc.get("created_at") or utcnow()
+    updated = doc.get("updated_at") or created
     return {
         "id": str(doc["_id"]),
         "title": doc.get("title", ""),
@@ -261,8 +317,8 @@ def _serialize_blog(doc: dict) -> dict:
         "category": doc.get("category", "Mental Health"),
         "sections": doc.get("sections", []),
         "cover_image": doc.get("cover_image"),
-        "author_email": doc.get("author_email", ""),
+        "author_name": doc.get("author_name") or "Health Peek Team",
         "likes": doc.get("likes", 0),
-        "created_at": doc.get("created_at", datetime.utcnow()).isoformat(),
-        "updated_at": doc.get("updated_at", datetime.utcnow()).isoformat(),
+        "created_at": utc_iso(created),
+        "updated_at": utc_iso(updated),
     }

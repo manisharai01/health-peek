@@ -1,69 +1,116 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import './BlogPage.css';
 
-const BlogArticleView = ({ blog, onClose, onLike, isLiked }) => {
-  const handlePrint = () => {
-    setTimeout(() => window.print(), 300);
+/** Copy text to the clipboard; resolves false when the browser refuses. */
+export const copyToClipboard = async (text) => {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* fall through to the legacy method */
+  }
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(area);
+    return ok;
+  } catch {
+    return false;
+  }
+};
+
+const formatLongDate = (value) => {
+  const d = value ? new Date(value) : null;
+  return d && !Number.isNaN(d.getTime())
+    ? d.toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' })
+    : '';
+};
+
+const BlogArticleView = ({ blog, onClose, onLike, isLiked, isLiking = false }) => {
+  const [shareStatus, setShareStatus] = useState(null);
+  const timer = useRef(null);
+
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+
+  const flash = (text) => {
+    setShareStatus(text);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setShareStatus(null), 3000);
   };
 
-  const handleShare = () => {
+  const handleShare = async () => {
+    const url = window.location.href;
     if (navigator.share) {
-      navigator.share({
-        title: blog.title,
-        text: blog.description,
-        url: window.location.href,
-      }).catch(() => {});
-    } else {
-      navigator.clipboard.writeText(window.location.href);
-      alert('Link copied to clipboard!');
+      try {
+        await navigator.share({ title: blog.title, text: blog.description, url });
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return; // user closed the share sheet
+      }
     }
+    flash((await copyToClipboard(url)) ? 'Link copied' : "Couldn't copy the link");
   };
+
+  const date = formatLongDate(blog.created_at);
 
   return (
     <div className="blog-article-view">
-      {/* Top bar */}
       <div className="article-view-header">
-        <button className="article-back-btn" onClick={onClose}>
+        <button type="button" className="article-back-btn" onClick={onClose}>
           ← Back to Articles
         </button>
         <div className="article-view-actions">
-          <button className="article-action-btn" onClick={onLike} disabled={isLiked} title="Like">
+          {shareStatus && <span className="article-share-status" role="status">{shareStatus}</span>}
+          <button
+            type="button"
+            className="article-action-btn"
+            onClick={onLike}
+            disabled={isLiked || isLiking}
+            title={isLiked ? 'You liked this' : 'Like'}
+            aria-pressed={!!isLiked}
+          >
             <span className={isLiked ? 'liked-heart' : ''}>❤</span> {blog.likes || 0}
           </button>
-          <button className="article-action-btn" onClick={handlePrint} title="Print">
+          <button type="button" className="article-action-btn" onClick={() => window.print()} title="Print" aria-label="Print article">
             🖨️
           </button>
-          <button className="article-action-btn" onClick={handleShare} title="Share">
+          <button type="button" className="article-action-btn" onClick={handleShare} title="Share" aria-label="Share article">
             🔗
           </button>
         </div>
       </div>
 
-      {/* Hero image */}
       {blog.cover_image && (
         <div className="article-hero">
           <img
             src={blog.cover_image}
-            alt={blog.title}
-            onError={(e) => { e.target.style.display = 'none'; }}
+            alt=""
+            onError={(e) => {
+              e.currentTarget.style.display = 'none';
+            }}
           />
         </div>
       )}
 
-      {/* Article content */}
       <article className="article-body">
         <header className="article-body-header">
           {blog.category && <span className="article-category-tag">{blog.category}</span>}
           <h1 className="article-main-title">{blog.title}</h1>
-          <p className="article-description">{blog.description}</p>
+          {blog.description && <p className="article-description">{blog.description}</p>}
           <div className="article-meta-row">
-            <span className="article-author">{blog.author_email}</span>
-            <span className="article-date">
-              {new Date(blog.created_at).toLocaleDateString('en-US', {
-                month: 'long', day: 'numeric', year: 'numeric',
-              })}
-            </span>
+            <span className="article-author">{blog.author_name || 'Health Peek Team'}</span>
+            {date && <span className="article-date">{date}</span>}
           </div>
         </header>
 
@@ -74,13 +121,12 @@ const BlogArticleView = ({ blog, onClose, onLike, isLiked }) => {
         <footer className="article-body-footer">
           <div className="article-disclaimer">
             <p>
-              <strong>📌 Important Note:</strong> This article provides educational information on
-              mental health and wellness. It is not a substitute for professional mental health care.
-              If you're experiencing a crisis, please contact a mental health professional or call 988
-              (Suicide & Crisis Lifeline).
+              <strong>📌 Important note:</strong> This article provides educational information on mental health and
+              wellness. It is not a substitute for professional care. If you&apos;re in crisis, please contact a mental
+              health professional or call Tele-MANAS 14416 (India) or 988 (US).
             </p>
           </div>
-          <button className="article-back-bottom-btn" onClick={onClose}>
+          <button type="button" className="article-back-bottom-btn" onClick={onClose}>
             ← Back to Articles
           </button>
         </footer>

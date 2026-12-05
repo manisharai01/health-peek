@@ -1,4 +1,5 @@
-import api from './api';
+import api, { notifyUnauthorized, SESSION_EXPIRED_MESSAGE, NETWORK_ERROR_MESSAGE } from './api';
+import { formatErrorDetail } from '../utils/format';
 import { CONFIG } from '../config';
 import ReactNativeBlobUtil from 'react-native-blob-util';
 import Share from 'react-native-share';
@@ -52,11 +53,11 @@ const shareFile = async ({ filePath, mimeType, title, fileName }) => {
 
 const dashboardService = {
   async getDashboardStats(timeRange = '30d') {
-    return api.get('/dashboard/stats', { time_range: timeRange });
+    return api.get('/dashboard/stats', { time_range: timeRange, tz_offset: new Date().getTimezoneOffset() });
   },
 
   async getMoodTrends(timeRange = '30d') {
-    return api.get('/dashboard/mood-trends', { time_range: timeRange });
+    return api.get('/dashboard/mood-trends', { time_range: timeRange, tz_offset: new Date().getTimezoneOffset() });
   },
 
   async getSuggestions() {
@@ -67,7 +68,7 @@ const dashboardService = {
     // Backend always returns JSON; for CSV the response is a JSON envelope
     // with pre-flattened rows under `data`. We persist the file locally and
     // open the share sheet so the user can save/send it.
-    const payload = await api.get('/dashboard/export', { time_range: timeRange, format });
+    const payload = await api.get('/dashboard/export', { time_range: timeRange, format }, { timeout: CONFIG.UPLOAD_TIMEOUT });
 
     let contents;
     let mimeType;
@@ -126,22 +127,24 @@ const dashboardService = {
         Accept: 'application/pdf',
       });
     } catch (err) {
-      throw new Error(`Network error while downloading report: ${err?.message || err}`);
+      throw new Error(NETWORK_ERROR_MESSAGE);
     }
 
     const status = res.info()?.status ?? 0;
     if (status < 200 || status >= 300) {
       // Body contains FastAPI's JSON error — surface its message.
-      let detail = `HTTP ${status}`;
+      let parsed = null;
       try {
-        const text = await res.text();
-        const parsed = JSON.parse(text);
-        detail = parsed?.detail || parsed?.message || text || detail;
+        parsed = JSON.parse(await res.text());
       } catch {
-        // keep generic status detail
+        // not JSON — fall back to a generic message for the status
       }
       try { await res.flush(); } catch { /* noop */ }
-      throw new Error(detail);
+      if (status === 401) {
+        await notifyUnauthorized();
+        throw new Error(SESSION_EXPIRED_MESSAGE);
+      }
+      throw new Error(formatErrorDetail(parsed, status));
     }
 
     const savedPath = res.path();

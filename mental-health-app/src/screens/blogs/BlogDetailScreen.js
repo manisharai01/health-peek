@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -9,13 +9,15 @@ import {
   ActivityIndicator,
   Image,
   Share,
+  Alert,
 } from 'react-native';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
-import { blogService } from '../../services';
+import { blogService, isUnauthorizedError } from '../../services';
+import { isRenderableImage } from '../../utils/format';
 import { FONTS, SPACING, RADIUS, SHADOWS } from '../../theme';
 import { useTheme } from '../../context/ThemeContext';
 
-// ─── Inline parser (pure, no styles needed) ──────────────────────────────────
+// ─── Inline parser (pure) ────────────────────────────────────────────────────
 function parseInline(text) {
   const tokens = [];
   const regex = /(\*\*[^*]+?\*\*|\*[^*]+?\*)/g;
@@ -38,111 +40,125 @@ function parseInline(text) {
   return tokens;
 }
 
+function InlineLine({ styles, text, baseStyle }) {
+  return (
+    <Text style={baseStyle}>
+      {parseInline(text).map((tok, i) => (
+        <Text key={`${i}-${tok.text.length}`} style={[tok.bold && styles.boldText, tok.italic && styles.italicText]}>
+          {tok.text}
+        </Text>
+      ))}
+    </Text>
+  );
+}
+
+function RichText({ styles, text }) {
+  if (!text) return null;
+  const lines = String(text).split('\n');
+  return (
+    <View>
+      {lines.map((rawLine, i) => {
+        const line = rawLine.trimEnd();
+        const key = `${i}-${line.length}`;
+        const trimmed = line.trim();
+        if (trimmed.startsWith('### ')) return <Text key={key} style={styles.h3}>{trimmed.slice(4)}</Text>;
+        if (trimmed.startsWith('## ')) return <Text key={key} style={styles.h2}>{trimmed.slice(3)}</Text>;
+        if (trimmed.startsWith('# ')) return <Text key={key} style={styles.h1}>{trimmed.slice(2)}</Text>;
+        if (/^[-•*] /.test(trimmed)) {
+          return (
+            <View key={key} style={styles.bulletRow}>
+              <Text style={styles.bulletDot}>•</Text>
+              <InlineLine styles={styles} text={trimmed.slice(2)} baseStyle={[styles.body, styles.bulletLineText]} />
+            </View>
+          );
+        }
+        const numbered = /^(\d+)[.)] (.*)$/.exec(trimmed);
+        if (numbered) {
+          return (
+            <View key={key} style={styles.bulletRow}>
+              <Text style={styles.bulletNum}>{numbered[1]}.</Text>
+              <InlineLine styles={styles} text={numbered[2]} baseStyle={[styles.body, styles.bulletLineText]} />
+            </View>
+          );
+        }
+        if (trimmed === '') return <View key={key} style={styles.spacer} />;
+        return <InlineLine key={key} styles={styles} text={trimmed} baseStyle={styles.body} />;
+      })}
+    </View>
+  );
+}
+
 export default function BlogDetailScreen({ route }) {
   const { colors: COLORS } = useTheme();
   const styles = React.useMemo(() => makeStyles(COLORS), [COLORS]);
-
-  function InlineLine({ text, baseStyle }) {
-    const tokens = parseInline(text);
-    return (
-      <Text style={baseStyle}>
-        {tokens.map((tok, i) => (
-          <Text
-            key={i}
-            style={[
-              tok.bold && styles.boldText,
-              tok.italic && styles.italicText,
-            ]}
-          >
-            {tok.text}
-          </Text>
-        ))}
-      </Text>
-    );
-  }
-
-  function RichText({ text, baseStyle }) {
-    if (!text) return null;
-    const lines = text.split('\n');
-    return (
-      <View>
-        {lines.map((line, i) => {
-          if (line.startsWith('### ')) {
-            return <Text key={i} style={styles.h3}>{line.slice(4)}</Text>;
-          }
-          if (line.startsWith('## ')) {
-            return <Text key={i} style={styles.h2}>{line.slice(3)}</Text>;
-          }
-          if (line.startsWith('# ')) {
-            return <Text key={i} style={styles.h1}>{line.slice(2)}</Text>;
-          }
-          if (line.startsWith('- ') || line.startsWith('• ')) {
-            return (
-              <View key={i} style={styles.bulletRow}>
-                <Text style={styles.bulletDot}>•</Text>
-                <InlineLine text={line.slice(2)} baseStyle={[styles.body, styles.bulletLineText, baseStyle]} />
-              </View>
-            );
-          }
-          if (line.trim() === '') {
-            return <View key={i} style={{ height: SPACING.sm }} />;
-          }
-          return <InlineLine key={i} text={line} baseStyle={[styles.body, baseStyle]} />;
-        })}
-      </View>
-    );
-  }
-
-  const { blogId, blogUrl, title, isAdminPost } = route.params || {};
+  const { blogId, blogUrl, title, isAdminPost } = route?.params || {};
   const [blog, setBlog] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
   const [liked, setLiked] = useState(false);
+  const [liking, setLiking] = useState(false);
   const [likeCount, setLikeCount] = useState(0);
 
-  useEffect(() => {
+  const fetchBlog = useCallback(async () => {
     if (blogUrl) {
       setBlog({ title: title || 'Article', link: blogUrl });
       setLoading(false);
       return;
     }
-
-    const fetchBlog = async () => {
-      try {
-        let data;
-        if (isAdminPost) {
-          const res = await blogService.getAdminBlog(blogId);
-          data = res.blog || res;
-        } else {
-          const res = await blogService.getBlog(blogId);
-          data = res.blog || res;
-        }
-        setBlog(data);
-        setLikeCount(data?.likes || 0);
-      } catch {
-        setBlog(null);
-      } finally {
-        setLoading(false);
+    if (!blogId) {
+      setError('This article could not be found.');
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const res = isAdminPost ? await blogService.getAdminBlog(blogId) : await blogService.getBlog(blogId);
+      const data = res?.blog || res;
+      setBlog(data);
+      setLikeCount(data?.likes || 0);
+      setLiked(!!data?.liked);
+    } catch (err) {
+      setBlog(null);
+      if (!isUnauthorizedError(err)) {
+        setError(err?.status === 404 ? 'This article is no longer available.' : err?.message || 'Failed to load the article.');
       }
-    };
-    if (blogId) fetchBlog();
-    else setLoading(false);
+    } finally {
+      setLoading(false);
+    }
   }, [blogId, blogUrl, title, isAdminPost]);
 
+  useEffect(() => { fetchBlog(); }, [fetchBlog]);
+
   const handleLike = async () => {
-    if (liked || !isAdminPost || !blogId) return;
+    if (liked || liking || !isAdminPost || !blogId) return;
+    setLiking(true);
     try {
       const res = await blogService.likeBlog(blogId);
-      setLiked(true);
-      setLikeCount(res.likes ?? likeCount + 1);
-    } catch { /* ignore */ }
+      setLiked(res?.liked !== false);
+      if (typeof res?.likes === 'number') setLikeCount(res.likes);
+    } catch (err) {
+      if (!isUnauthorizedError(err)) Alert.alert("Couldn't like this article", err?.message || 'Please try again.');
+    } finally {
+      setLiking(false);
+    }
+  };
+
+  const openLink = async (url) => {
+    try {
+      await Linking.openURL(url);
+    } catch {
+      Alert.alert('Unable to open link', url);
+    }
   };
 
   const handleShare = async () => {
     if (!blog) return;
     try {
+      const link = blog.link || blog.url;
       await Share.share({
         title: blog.title,
-        message: `${blog.title}\n\n${blog.description || blog.summary || ''}\n\nShared from Health Peek`,
+        message: `${blog.title}\n\n${blog.description || blog.summary || ''}${link ? `\n\n${link}` : ''}\n\nShared from Health Peek`,
       });
     } catch { /* user cancelled */ }
   };
@@ -158,154 +174,133 @@ export default function BlogDetailScreen({ route }) {
   if (!blog) {
     return (
       <View style={styles.center}>
-        <Text style={styles.errorText}>Article not found.</Text>
+        <MaterialIcons name="menu-book" size={44} color={COLORS.textLight} />
+        <Text style={styles.errorText}>{error || 'Article not found.'}</Text>
+        {!!blogId && (
+          <TouchableOpacity style={styles.retryBtn} onPress={fetchBlog}>
+            <Text style={styles.retryBtnText}>Try again</Text>
+          </TouchableOpacity>
+        )}
       </View>
     );
   }
 
-  // RSS article — show title and open in browser
+  // RSS / external article — show the title and open it in the browser
   if (blog.link && !blog.content && !blog.sections) {
     return (
       <View style={styles.container}>
         <ScrollView contentContainerStyle={styles.scroll}>
-          <Text style={styles.title}>{blog.title}</Text>
-          <View style={styles.actionBar}>
+          <Text style={[styles.title, styles.titleTop]}>{blog.title}</Text>
+          <View style={[styles.actionBar, styles.actionBarPadded]}>
             <TouchableOpacity style={styles.actionBtn} onPress={handleShare}>
               <MaterialIcons name="share" size={18} color={COLORS.primary} />
               <Text style={styles.actionBtnText}>Share</Text>
             </TouchableOpacity>
           </View>
-          <TouchableOpacity
-            style={styles.openBtn}
-            onPress={() => Linking.openURL(blog.link)}
-          >
+          <TouchableOpacity style={styles.openBtn} onPress={() => openLink(blog.link)}>
             <MaterialIcons name="language" size={18} color="#FFFFFF" />
-            <Text style={styles.openBtnText}>Open in Browser</Text>
+            <Text style={styles.openBtnText}>Open in browser</Text>
           </TouchableOpacity>
         </ScrollView>
       </View>
     );
   }
 
-  // Full blog post
+  const cover = [blog.cover_image, blog.image].find(isRenderableImage);
+  const author = blog.author_name || blog.author;
+  const created = blog.created_at || blog.date;
+  const createdDate = created ? new Date(created) : null;
+
   return (
     <View style={styles.container}>
       <ScrollView contentContainerStyle={styles.scroll}>
-        {/* Cover Image */}
-        {blog.cover_image && (
-          <Image
-            source={{ uri: blog.cover_image }}
-            style={styles.coverImage}
-            resizeMode="cover"
-          />
-        )}
-        {blog.image && !blog.cover_image && (
-          <Image source={{ uri: blog.image }} style={styles.coverImage} resizeMode="cover" />
+        {cover ? (
+          <Image source={{ uri: cover }} style={styles.coverImage} resizeMode="cover" />
+        ) : (
+          <View style={styles.coverSpacer} />
         )}
 
-        {/* Category & Tags */}
         <View style={styles.metaRow}>
-          {blog.category && (
+          {!!blog.category && (
             <View style={styles.categoryBadge}>
               <Text style={styles.categoryText}>{blog.category}</Text>
             </View>
           )}
-          {(blog.tags || []).map((tag, i) => (
-            <View key={i} style={styles.tagBadge}>
+          {!!blog.read_time && (
+            <View style={styles.tagBadge}>
+              <Text style={styles.tagText}>{blog.read_time}</Text>
+            </View>
+          )}
+          {(Array.isArray(blog.tags) ? blog.tags : []).slice(0, 5).map((tag) => (
+            <View key={tag} style={styles.tagBadge}>
               <Text style={styles.tagText}>#{tag}</Text>
             </View>
           ))}
         </View>
 
-        {/* Title */}
         <Text style={styles.title}>{blog.title}</Text>
 
-        {/* Author & Date Row */}
         <View style={styles.authorRow}>
-          <View style={{ flex: 1 }}>
-            {(blog.author_email || blog.author) && (
-              <Text style={styles.authorText}>By {blog.author_email || blog.author}</Text>
-            )}
-            {(blog.created_at || blog.date) && (
+          <View style={styles.flex1}>
+            {!!author && <Text style={styles.authorText}>By {author}</Text>}
+            {createdDate && !Number.isNaN(createdDate.getTime()) && (
               <Text style={styles.dateText}>
-                {new Date(blog.created_at || blog.date).toLocaleDateString('en-US', {
-                  year: 'numeric', month: 'long', day: 'numeric',
-                })}
+                {createdDate.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}
               </Text>
             )}
           </View>
-          {/* Share & Like */}
           <View style={styles.actionBar}>
             {isAdminPost && (
               <TouchableOpacity
                 style={[styles.likeBtn, liked && styles.likeBtnActive]}
                 onPress={handleLike}
+                disabled={liked || liking}
+                accessibilityLabel={liked ? 'You liked this article' : 'Like this article'}
               >
-                <MaterialIcons
-                  name={liked ? 'favorite' : 'favorite-border'}
-                  size={16}
-                  color={liked ? '#FFFFFF' : COLORS.error}
-                />
-                <Text style={[styles.likeBtnCount, liked && { color: '#FFFFFF' }]}>
-                  {likeCount}
-                </Text>
+                <MaterialIcons name={liked ? 'favorite' : 'favorite-border'} size={16} color={liked ? '#FFFFFF' : COLORS.error} />
+                <Text style={[styles.likeBtnCount, liked && styles.likeBtnCountActive]}>{likeCount}</Text>
               </TouchableOpacity>
             )}
-            <TouchableOpacity style={styles.shareBtn} onPress={handleShare}>
+            <TouchableOpacity style={styles.shareBtn} onPress={handleShare} accessibilityLabel="Share this article">
               <MaterialIcons name="share" size={16} color={COLORS.primary} />
             </TouchableOpacity>
           </View>
         </View>
 
-        {/* Description / Subtitle */}
-        {(blog.description || blog.summary) && (
+        {!!(blog.description || blog.summary) && (
           <Text style={styles.description}>{blog.description || blog.summary}</Text>
         )}
 
-        {/* Main Content with Rich Text */}
-        {blog.content && (
+        {!!blog.content && (
           <View style={styles.contentBlock}>
-            <RichText text={blog.content} />
+            <RichText styles={styles} text={blog.content} />
           </View>
         )}
 
-        {/* Sections */}
-        {(blog.sections || []).map((section, idx) => (
-          <View key={idx} style={styles.sectionCard}>
-            {section.heading && (
-              <Text style={styles.sectionHeading}>{section.heading}</Text>
-            )}
-            {(section.image || section.sectionImage) && (
-              <Image
-                source={{ uri: section.image || section.sectionImage }}
-                style={styles.sectionImage}
-                resizeMode="cover"
-              />
-            )}
-            {(section.body || section.sectionDescription) && (
-              <RichText text={section.body || section.sectionDescription} />
-            )}
-            {(section.tips || []).length > 0 && (
-              <View style={styles.tipsContainer}>
-                {section.tips.map((tip, ti) => (
-                  <View key={ti} style={styles.tipRow}>
-                    <MaterialIcons name="lightbulb" size={16} color={COLORS.primary} style={{ marginRight: SPACING.sm }} />
-                    <Text style={styles.tipText}>{tip}</Text>
-                  </View>
-                ))}
-              </View>
-            )}
-          </View>
-        ))}
-
-        {/* Footer likes bar (non-admin / decorative) */}
-        {!isAdminPost && (blog.likes !== undefined) && (
-          <View style={styles.footer}>
-            <MaterialIcons name="favorite" size={16} color={COLORS.secondary} />
-            <Text style={styles.footerLikes}>{blog.likes || 0} likes</Text>
-          </View>
-        )}
-        <View style={{ height: 40 }} />
+        {(Array.isArray(blog.sections) ? blog.sections : []).map((section, idx) => {
+          const sectionImage = [section.image, section.sectionImage].find(isRenderableImage);
+          const body = section.body || section.sectionDescription;
+          const tips = Array.isArray(section.tips) ? section.tips : [];
+          return (
+            <View key={`${idx}-${section.heading || ''}`} style={styles.sectionCard}>
+              {!!section.heading && <Text style={styles.sectionHeading}>{section.heading}</Text>}
+              {sectionImage && (
+                <Image source={{ uri: sectionImage }} style={styles.sectionImage} resizeMode="cover" />
+              )}
+              {!!body && <RichText styles={styles} text={body} />}
+              {tips.length > 0 && (
+                <View style={styles.tipsContainer}>
+                  {tips.map((tip) => (
+                    <View key={tip} style={styles.tipRow}>
+                      <MaterialIcons name="lightbulb" size={16} color={COLORS.primary} style={styles.tipIcon} />
+                      <Text style={styles.tipText}>{tip}</Text>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </View>
+          );
+        })}
       </ScrollView>
     </View>
   );
@@ -314,10 +309,19 @@ export default function BlogDetailScreen({ route }) {
 const makeStyles = (COLORS) => StyleSheet.create({
   container: { flex: 1, backgroundColor: COLORS.background },
   scroll: { paddingBottom: 60 },
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: COLORS.background },
-  errorText: { ...FONTS.medium, fontSize: FONTS.sizes.lg, color: COLORS.textSecondary },
+  flex1: { flex: 1 },
+  center: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: COLORS.background, padding: SPACING.xl, gap: SPACING.md },
+  errorText: { ...FONTS.medium, fontSize: FONTS.sizes.lg, color: COLORS.textSecondary, textAlign: 'center' },
+  retryBtn: {
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: SPACING.xl,
+    paddingVertical: SPACING.md,
+    borderRadius: RADIUS.md,
+  },
+  retryBtnText: { ...FONTS.semiBold, color: COLORS.textOnPrimary },
 
   coverImage: { width: '100%', height: 220, marginBottom: SPACING.lg },
+  coverSpacer: { height: SPACING.lg },
   sectionImage: {
     width: '100%',
     height: 180,
@@ -343,6 +347,7 @@ const makeStyles = (COLORS) => StyleSheet.create({
   tagText: { ...FONTS.regular, fontSize: FONTS.sizes.xs, color: COLORS.textSecondary },
 
   title: { ...FONTS.bold, fontSize: 24, color: COLORS.text, marginBottom: SPACING.md, paddingHorizontal: SPACING.lg, lineHeight: 32 },
+  titleTop: { marginTop: SPACING.xl },
 
   authorRow: {
     flexDirection: 'row',
@@ -354,6 +359,7 @@ const makeStyles = (COLORS) => StyleSheet.create({
   dateText: { ...FONTS.regular, fontSize: FONTS.sizes.sm, color: COLORS.textLight, marginTop: 2 },
 
   actionBar: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginLeft: SPACING.sm },
+  actionBarPadded: { paddingHorizontal: SPACING.lg, marginLeft: 0 },
   actionBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -377,6 +383,7 @@ const makeStyles = (COLORS) => StyleSheet.create({
   },
   likeBtnActive: { backgroundColor: COLORS.error, borderColor: COLORS.error },
   likeBtnCount: { ...FONTS.semiBold, fontSize: FONTS.sizes.sm, color: COLORS.error },
+  likeBtnCountActive: { color: '#FFFFFF' },
   shareBtn: {
     width: 36,
     height: 36,
@@ -400,18 +407,18 @@ const makeStyles = (COLORS) => StyleSheet.create({
 
   contentBlock: { paddingHorizontal: SPACING.lg, marginBottom: SPACING.lg },
 
-  // RichText styles
   h1: { ...FONTS.bold, fontSize: 22, color: COLORS.text, marginTop: SPACING.lg, marginBottom: SPACING.sm, lineHeight: 30 },
   h2: { ...FONTS.bold, fontSize: 19, color: COLORS.text, marginTop: SPACING.md, marginBottom: SPACING.xs, lineHeight: 26 },
   h3: { ...FONTS.semiBold, fontSize: 16, color: COLORS.primary, marginTop: SPACING.md, marginBottom: SPACING.xs, lineHeight: 22 },
   body: { ...FONTS.regular, fontSize: FONTS.sizes.md, color: COLORS.text, lineHeight: 24, marginBottom: SPACING.xs },
   boldText: { fontWeight: 'bold' },
   italicText: { fontStyle: 'italic' },
+  spacer: { height: SPACING.sm },
   bulletRow: { flexDirection: 'row', marginBottom: SPACING.xs },
   bulletDot: { ...FONTS.bold, fontSize: FONTS.sizes.md, color: COLORS.primary, marginRight: SPACING.sm, lineHeight: 24 },
+  bulletNum: { ...FONTS.semiBold, fontSize: FONTS.sizes.md, color: COLORS.primary, marginRight: SPACING.sm, lineHeight: 24, minWidth: 18 },
   bulletLineText: { flex: 1 },
 
-  // Sections
   sectionCard: {
     marginHorizontal: SPACING.lg,
     marginBottom: SPACING.xl,
@@ -434,19 +441,8 @@ const makeStyles = (COLORS) => StyleSheet.create({
     marginTop: SPACING.sm,
   },
   tipRow: { flexDirection: 'row', marginBottom: SPACING.sm },
+  tipIcon: { marginRight: SPACING.sm },
   tipText: { ...FONTS.regular, fontSize: FONTS.sizes.md, color: COLORS.text, flex: 1, lineHeight: 22 },
-
-  footer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.xs,
-    justifyContent: 'center',
-    paddingTop: SPACING.lg,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.divider,
-    marginHorizontal: SPACING.lg,
-  },
-  footerLikes: { ...FONTS.semiBold, fontSize: FONTS.sizes.md, color: COLORS.secondary },
 
   openBtn: {
     flexDirection: 'row',

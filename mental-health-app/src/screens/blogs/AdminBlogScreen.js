@@ -9,12 +9,12 @@ import {
   Alert,
   ActivityIndicator,
   Image,
-  Platform,
 } from 'react-native';
-import { pick, isCancel } from '@react-native-documents/picker';
+import { pick, keepLocalCopy, types, errorCodes, isErrorWithCode } from '@react-native-documents/picker';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import ReactNativeBlobUtil from 'react-native-blob-util';
-import { blogService } from '../../services';
+import { blogService, isUnauthorizedError } from '../../services';
+import { formatBytes } from '../../utils/format';
 import { FONTS, SPACING, RADIUS, SHADOWS } from '../../theme';
 import { useTheme } from '../../context/ThemeContext';
 
@@ -23,19 +23,44 @@ const CATEGORIES = [
   'Relationships', 'Self-Care', 'Wellness', 'Stress', 'Sleep',
 ];
 
-async function readFileAsBase64(uri) {
-  const path = Platform.OS === 'android'
-    ? uri.replace('file://', '')
-    : uri.replace('file://', '');
-  return ReactNativeBlobUtil.fs.readFile(path, 'base64');
+// The server rejects cover images over 2 MB; section images travel inside the JSON body.
+const MAX_COVER_BYTES = 2 * 1024 * 1024;
+const MAX_SECTION_IMAGE_BYTES = 1024 * 1024;
+
+const isPickerCancel = (err) => isErrorWithCode(err) && err.code === errorCodes.OPERATION_CANCELED;
+
+/**
+ * Pick an image and return it as a local file:// copy plus a data URI. content:// uris are copied
+ * into the cache first (works for every document provider, unlike reading the content uri directly).
+ */
+async function pickImageAsDataUri(maxBytes) {
+  const [file] = await pick({ type: [types.images] });
+  if (file.size && file.size > maxBytes) {
+    const tooLarge = new Error(`Please choose an image under ${formatBytes(maxBytes)} (this one is ${formatBytes(file.size)}).`);
+    tooLarge.code = 'IMAGE_TOO_LARGE';
+    throw tooLarge;
+  }
+  const name = String(file.name || 'image.jpg').replace(/[/:*?"<>|]/g, '_');
+  let localUri = file.uri;
+  if (/^content:/i.test(file.uri)) {
+    const [copy] = await keepLocalCopy({ files: [{ uri: file.uri, fileName: name }], destination: 'cachesDirectory' });
+    if (!copy || copy.status !== 'success') throw new Error(copy?.copyError || 'Could not read the image');
+    localUri = copy.localUri;
+  }
+  const path = decodeURIComponent(localUri.replace(/^file:\/\//i, ''));
+  const base64 = await ReactNativeBlobUtil.fs.readFile(path, 'base64');
+  const mime = file.type || 'image/jpeg';
+  return { uri: localUri, dataUri: `data:${mime};base64,${base64}`, mime, name };
 }
 
-async function pickImageAsDataUri() {
-  const [file] = await pick({ type: ['image/jpeg', 'image/png', 'image/webp', 'image/*'] });
-  const base64 = await readFileAsBase64(file.uri);
-  const mime = file.type || 'image/jpeg';
-  return { uri: file.uri, dataUri: `data:${mime};base64,${base64}`, mime, name: file.name || 'image.jpg' };
-}
+const imagePickError = (err) => {
+  if (isPickerCancel(err)) return;
+  const tooLarge = err?.code === 'IMAGE_TOO_LARGE';
+  Alert.alert(
+    tooLarge ? 'Image too large' : "Couldn't use that image",
+    tooLarge ? err.message : 'Please try a different JPEG or PNG image.',
+  );
+};
 
 export default function AdminBlogScreen({ navigation }) {
   const { colors: COLORS, gradients: GRADIENTS } = useTheme();
@@ -50,19 +75,19 @@ export default function AdminBlogScreen({ navigation }) {
 
   const pickCoverImage = useCallback(async () => {
     try {
-      const img = await pickImageAsDataUri();
+      const img = await pickImageAsDataUri(MAX_COVER_BYTES);
       setCoverImage(img);
     } catch (err) {
-      if (!isCancel(err)) Alert.alert('Error', 'Could not pick image');
+      imagePickError(err);
     }
   }, []);
 
   const pickSectionImage = useCallback(async (index) => {
     try {
-      const img = await pickImageAsDataUri();
+      const img = await pickImageAsDataUri(MAX_SECTION_IMAGE_BYTES);
       setSections(prev => prev.map((s, i) => i === index ? { ...s, image: img } : s));
     } catch (err) {
-      if (!isCancel(err)) Alert.alert('Error', 'Could not pick image');
+      imagePickError(err);
     }
   }, []);
 
@@ -114,7 +139,7 @@ export default function AdminBlogScreen({ navigation }) {
         { text: 'OK', onPress: () => navigation.goBack() },
       ]);
     } catch (err) {
-      Alert.alert('Error', err.message || 'Failed to publish article');
+      if (!isUnauthorizedError(err)) Alert.alert("Couldn't publish", err.message || 'Failed to publish the article.');
     } finally {
       setLoading(false);
     }

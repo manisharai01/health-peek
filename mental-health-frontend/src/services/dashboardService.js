@@ -1,213 +1,87 @@
-import { ApiService } from './base';
+import { ApiService, ApiError, UPLOAD_TIMEOUT_MS, getTzOffset, saveBlob } from './base';
+
+const RANGE_LABELS = { '7d': '7-days', '30d': '30-days', '90d': '90-days', all: 'all-time' };
+
+const today = () => {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
+const csvCell = (value) => {
+  if (value === null || value === undefined) return '';
+  const text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+};
+
+export const toCsv = (rows) => {
+  if (!Array.isArray(rows) || rows.length === 0) return '';
+  const headers = [];
+  rows.forEach((row) => Object.keys(row || {}).forEach((k) => { if (!headers.includes(k)) headers.push(k); }));
+  const lines = rows.map((row) => headers.map((h) => csvCell(row?.[h])).join(','));
+  // BOM so Excel opens UTF-8 (emoji, Hindi) correctly
+  return `﻿${headers.join(',')}\n${lines.join('\n')}`;
+};
+
+const REPORTS = {
+  personal: { path: '/dashboard/reports/personal', name: 'Personal_Report' },
+  clinical: { path: '/dashboard/reports/clinical', name: 'Clinical_Summary' },
+  charts: { path: '/dashboard/reports/charts', name: 'Data_Charts' },
+};
 
 export class DashboardService extends ApiService {
-  // Dashboard statistics
   async getDashboardStats(timeRange = '30d') {
-    const params = new URLSearchParams({ time_range: timeRange });
-    return this.request(`/dashboard/stats?${params}`);
+    return this.get('/dashboard/stats', { time_range: timeRange, tz_offset: getTzOffset() });
   }
 
-  // Mood trends
   async getMoodTrends(timeRange = '30d') {
-    const params = new URLSearchParams({ time_range: timeRange });
-    return this.request(`/dashboard/mood-trends?${params}`);
+    return this.get('/dashboard/mood-trends', { time_range: timeRange, tz_offset: getTzOffset() });
   }
 
-  // Personalized suggestions
   async getSuggestions() {
     return this.request('/dashboard/suggestions');
   }
 
-  // Export data
   async exportData(timeRange = '30d', format = 'json') {
-    const params = new URLSearchParams({ 
-      time_range: timeRange,
-      format: format 
-    });
-    return this.request(`/dashboard/export?${params}`);
+    return this.get('/dashboard/export', { time_range: timeRange, format }, { timeout: UPLOAD_TIMEOUT_MS });
   }
 
-  // Export and download as file
+  /** Export analysis data and save it as a .json or .csv file. */
   async downloadExport(timeRange = '30d', format = 'json') {
-    try {
-      const data = await this.exportData(timeRange, format);
-      
-      // Check if there's data to export
-      if (!data || (format === 'csv' && (!data.data || data.data.length === 0)) ||
-          (format === 'json' && (!data.analyses || data.analyses.length === 0))) {
-        throw new Error('No data available to export');
-      }
-      
-      let content, filename, mimeType;
-      
-      if (format === 'json') {
-        content = JSON.stringify(data, null, 2);
-        filename = `mental-health-analysis-${timeRange}.json`;
-        mimeType = 'application/json';
-      } else {
-        // CSV format
-        const csvData = data.data || [];
-        const headers = csvData.length > 0 ? Object.keys(csvData[0]) : ["timestamp","message","sentiment","confidence","emotions","emoji_analysis"];
-        const csvContent = [
-          headers.join(','),
-          ...csvData.map(row => 
-            headers.map(header => `"${(row[header] || '').toString().replace(/"/g, '""')}"`).join(',')
-          )
-        ].join('\n');
-        
-        content = csvContent;
-        filename = `mental-health-analysis-${timeRange}.csv`;
-        mimeType = 'text/csv';
-      }
-      
-      // Create and trigger download
-      const blob = new Blob([content], { type: mimeType });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-      
-      return { success: true, filename };
-    } catch (error) {
-      console.error('Export download error:', error);
-      throw error;
+    const data = await this.exportData(timeRange, format);
+    const rows = format === 'csv' ? data?.data : data?.analyses;
+    if (!Array.isArray(rows) || rows.length === 0) {
+      throw new ApiError('There is no analysis data in this time period to export.');
     }
+
+    const filename = `health-peek-export-${RANGE_LABELS[timeRange] || timeRange}-${today()}.${format}`;
+    const blob = format === 'csv'
+      ? new Blob([toCsv(rows)], { type: 'text/csv;charset=utf-8' })
+      : new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    saveBlob(blob, filename);
+    return { success: true, filename, count: rows.length };
   }
 
-  // Download Personal Report PDF
+  /** Download one of the PDF reports: 'personal' | 'clinical' | 'charts'. */
+  async downloadReport(type, timeRange = '30d') {
+    const report = REPORTS[type];
+    if (!report) throw new ApiError('Unknown report type.');
+    const params = new URLSearchParams({ time_range: timeRange });
+    const fallback = `Health_Peek_${report.name}_${RANGE_LABELS[timeRange] || timeRange}_${today()}.pdf`;
+    return this.download(`${report.path}?${params}`, fallback, { timeout: UPLOAD_TIMEOUT_MS });
+  }
+
+  // Kept for callers that use the old names
   async downloadPersonalReport(timeRange = '30d') {
-    try {
-      const params = new URLSearchParams({ time_range: timeRange });
-      const response = await fetch(`${this.baseURL}/dashboard/reports/personal?${params}`, {
-        method: 'GET',
-        headers: {
-          'Authorization': `Bearer ${this.getToken()}`,
-        },
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.detail || 'Failed to generate personal report');
-      }
-
-      // Get filename from header or generate default
-      const contentDisposition = response.headers.get('content-disposition');
-      let filename = 'Mental_Health_Personal_Report.pdf';
-      if (contentDisposition) {
-        const matches = /filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/.exec(contentDisposition);
-        if (matches && matches[1]) {
-          filename = matches[1].replace(/['"]/g, '');
-        }
-      }
-
-      // Download the PDF
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-
-      return { success: true, filename };
-    } catch (error) {
-      console.error('Personal report download error:', error);
-      throw error;
-    }
+    return this.downloadReport('personal', timeRange);
   }
 
-  // Download Clinical Summary PDF
   async downloadClinicalSummary(timeRange = '30d') {
-    try {
-      const params = new URLSearchParams({ time_range: timeRange });
-      const response = await fetch(`${this.baseURL}/dashboard/reports/clinical?${params}`, {
-        method: 'GET',
-        headers: {
-          'Authorization': `Bearer ${this.getToken()}`,
-        },
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.detail || 'Failed to generate clinical summary');
-      }
-
-      // Get filename from header or generate default
-      const contentDisposition = response.headers.get('content-disposition');
-      let filename = 'Mental_Health_Clinical_Summary.pdf';
-      if (contentDisposition) {
-        const matches = /filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/.exec(contentDisposition);
-        if (matches && matches[1]) {
-          filename = matches[1].replace(/['"]/g, '');
-        }
-      }
-
-      // Download the PDF
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-
-      return { success: true, filename };
-    } catch (error) {
-      console.error('Clinical summary download error:', error);
-      throw error;
-    }
+    return this.downloadReport('clinical', timeRange);
   }
 
-  // Download Data Charts PDF
   async downloadDataCharts(timeRange = '30d') {
-    try {
-      const params = new URLSearchParams({ time_range: timeRange });
-      const response = await fetch(`${this.baseURL}/dashboard/reports/charts?${params}`, {
-        method: 'GET',
-        headers: {
-          'Authorization': `Bearer ${this.getToken()}`,
-        },
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.detail || 'Failed to generate data charts');
-      }
-
-      // Get filename from header or generate default
-      const contentDisposition = response.headers.get('content-disposition');
-      let filename = 'Mental_Health_Data_Charts.pdf';
-      if (contentDisposition) {
-        const matches = /filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/.exec(contentDisposition);
-        if (matches && matches[1]) {
-          filename = matches[1].replace(/['"]/g, '');
-        }
-      }
-
-      // Download the PDF
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-
-      return { success: true, filename };
-    } catch (error) {
-      console.error('Data charts download error:', error);
-      throw error;
-    }
+    return this.downloadReport('charts', timeRange);
   }
 }
 

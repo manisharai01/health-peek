@@ -115,6 +115,8 @@
 
 .chat-history-meta {
   display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
   justify-content: space-between;
   align-items: center;
   margin-top: 0.5rem;
@@ -501,6 +503,11 @@
 }
 
 .modal-content .red-flags.concerning {
+  border-color: #fed7aa;
+  background: #fff7ed;
+}
+
+.modal-content .red-flags.unhealthy {
   border-color: #fecaca;
   background: #fef2f2;
 }
@@ -524,6 +531,11 @@
 }
 
 .modal-content .health-badge.concerning {
+  background: #fed7aa;
+  color: #9a3412;
+}
+
+.modal-content .health-badge.unhealthy {
   background: #fecaca;
   color: #991b1b;
 }
@@ -667,3 +679,51 @@
   }
 }
 
+
+/* The clickable summary area of a history item */
+.chat-history-open {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.chat-history-open:focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+
+.modal-content .chat-analysis-body .result-card {
+  margin-bottom: 1rem;
+}
+
+@media (max-width: 600px) {
+  .chat-detail-modal-overlay {
+    padding: 0;
+  }
+
+  .chat-detail-modal {
+    max-height: 100vh;
+    height: 100%;
+    border-radius: 0;
+  }
+
+  .modal-header h2 {
+    font-size: 1.15rem;
+  }
+
+  .modal-content {
+    padding: 0.75rem;
+  }
+
+  .chat-health-badge {
+    margin-left: 0;
+  }
+}

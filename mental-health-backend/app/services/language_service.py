@@ -93,22 +93,22 @@ SUPPORTED_LANGUAGES: Dict[str, Dict] = {
 # ─────────────────────────────────────────────
 
 HINGLISH_WORDS = {
-    # Common words
-    "nahi", "nahin", "haan", "yaar", "bhai", "dost", "kya", "toh", "hai",
-    "mujhe", "mera", "meri", "tera", "teri", "uska", "unka", "aap", "tum",
-    "main", "hum", "wo", "woh", "koi", "kuch", "sab", "bahut", "thoda",
+    # Common words (words that are also everyday English - "main", "sun", "par", "hum",
+    # "lol", "haha" - are deliberately excluded so English chats are not mislabelled)
+    "nahi", "nahin", "nhi", "haan", "yaar", "bhai", "dost", "kya", "toh", "hai", "hain",
+    "mujhe", "mera", "meri", "tera", "teri", "uska", "unka", "aap", "tum", "hoon", "hu",
+    "woh", "koi", "kuch", "sab", "bahut", "bohot", "thoda", "matlab", "bilkul",
     # Emotions / reactions
-    "pagal", "accha", "theek", "bilkul", "ekdam", "zaroor", "pakka",
-    "acha", "chal", "kal", "abhi", "pehle", "baad", "phir", "fir",
-    "kyun", "kyunki", "isliye", "lekin", "magar", "par", "aur",
+    "pagal", "accha", "theek", "ekdam", "zaroor", "pakka",
+    "acha", "chal", "kal", "abhi", "pehle", "baad", "phir",
+    "kyun", "kyunki", "isliye", "lekin", "magar", "aur", "ki", "ka", "ke", "se", "ko",
     # Sentiment words
-    "khush", "dukhi", "pareshan", "tension", "mast", "bindaas", "shandar",
+    "khush", "dukhi", "pareshan", "mast", "bindaas", "shandar",
     "bekar", "bakwaas", "ganda", "achha", "sundar", "pyaar", "nafrat",
     "dard", "tadap", "yaad", "bhool", "maafi", "shukriya", "dhanyavaad",
     # Chat-specific
-    "lol", "haha", "arrey", "arre", "oye", "ayo", "chalo", "bolo",
-    "bol", "sun", "dekh", "aa", "ja", "kar", "karo", "ho", "hua",
-    "raha", "rahi", "gaya", "gayi", "aaya", "aayi",
+    "arrey", "arre", "oye", "chalo", "bolo", "dekh", "karo", "hua",
+    "raha", "rahi", "gaya", "gayi", "aaya", "aayi", "kar", "rha", "rhi",
     # Common English-Hindi mashup patterns
     "kaisa", "kaisi", "kaise", "kitna", "kitni", "kitne", "kahan",
     "yahan", "wahan", "idhar", "udhar", "andar", "bahar",
@@ -231,6 +231,8 @@ class LanguageService:
         """Lazily try to import langdetect / langid"""
         try:
             import langdetect as ld
+            from langdetect import DetectorFactory
+            DetectorFactory.seed = 0  # langdetect is random by default; make results repeatable
             self._langdetect = ld
             self._langdetect_available = True
             logger.info("langdetect loaded successfully")
@@ -257,18 +259,27 @@ class LanguageService:
         if not text or len(text.strip()) < 3:
             return "en", 0.5
 
-        # 1. Always check Hinglish first (before any Unicode scan)
-        hinglish_score = self._score_hinglish(text)
-        if hinglish_score >= 0.25:
-            return "hinglish", min(hinglish_score * 1.2, 0.95)
-
-        # 2. Script-based detection (very reliable for non-Latin scripts)
+        # 1. Script-based detection (very reliable for non-Latin scripts)
         script_lang = self._detect_by_script(text)
         if script_lang:
             return script_lang, 0.92
 
+        # 2. Hinglish (Romanised Hindi mixed with English)
+        hinglish_score = self._score_hinglish(text)
+        if hinglish_score >= 0.25:
+            return "hinglish", min(hinglish_score * 1.2, 0.95)
+
+        words = re.findall(r"[a-zA-Z\u00C0-\u024F']+", text.lower())
+        # Statistical detectors are unreliable on very short chat messages: default to English
+        if len(words) < 4:
+            romanised = self._detect_romanised_indic(text)
+            return (romanised, 0.6) if romanised else ("en", 0.6)
+
         # 3. Library-based detection for Latin-script languages
         lib_lang, lib_conf = self._detect_by_library(text)
+        if lib_lang and lib_lang != "en" and self._english_ratio(words) >= 0.2:
+            # Plenty of English function words: langdetect is mislabelling English
+            lib_lang, lib_conf = "en", max(lib_conf, 0.7)
         if lib_lang and lib_conf > 0.5:
             # Map to supported code or keep English
             mapped = self._map_to_supported(lib_lang)
@@ -288,11 +299,7 @@ class LanguageService:
         words = MULTILINGUAL_SENTIMENT_WORDS.get(lang_code, {})
         pos = words.get("positive", [])
         neg = words.get("negative", [])
-        # Always extend with English words so hybrid text still works
-        en_words = MULTILINGUAL_SENTIMENT_WORDS.get("en", {})
-        pos = pos + en_words.get("positive", [])
-        neg = neg + en_words.get("negative", [])
-        return pos, neg
+        return list(pos), list(neg)
 
     def get_language_info(self, lang_code: str) -> Dict:
         """Return display information for a language code."""
@@ -316,19 +323,35 @@ class LanguageService:
             return 0.0
         matches = sum(1 for w in words if w in HINGLISH_WORDS)
         # Also check for common Hinglish substitution patterns
+        # A single ambiguous token ("hai", "ki") in a longer English text is not Hinglish
+        if matches == 0 or (len(words) >= 3 and matches < 2):
+            return 0.0
         hinglish_patterns = [
-            r"\b(nahi|nahin|kyun|kyu|kaise|kaisa|kaisi)\b",
+            r"\b(nahi|nahin|nhi|kyun|kyu|kaise|kaisa|kaisi)\b",
             r"\b(yaar|bhai|dost|oye|arre|arrey)\b",
             r"\b(haan|bilkul|pakka|ekdum|ekdam)\b",
-            r"\b(kya|toh|hai|main|hum|aap|tum)\b",
-            r"\b(accha|achha|thik|theek|sahi)\b",
-            r"\b(gaya|gayi|aaya|aayi|raha|rahi)\b",
+            r"\b(kya|toh|hai|hain|aap|tum|hoon)\b",
+            r"\b(accha|achha|acha|thik|theek|sahi)\b",
+            r"\b(gaya|gayi|aaya|aayi|raha|rahi|rha|rhi)\b",
         ]
         pattern_score = sum(
             1 for p in hinglish_patterns if re.search(p, text.lower())
         )
         word_ratio = matches / max(len(words), 1)
         return word_ratio * 0.7 + min(pattern_score / len(hinglish_patterns), 1.0) * 0.3
+
+    _ENGLISH_FUNCTION_WORDS = frozenset({
+        "i", "you", "he", "she", "it", "we", "they", "me", "my", "your", "the", "a", "an", "is",
+        "are", "was", "were", "am", "be", "been", "to", "of", "and", "or", "but", "in", "on", "at",
+        "for", "with", "this", "that", "what", "how", "why", "when", "do", "does", "did", "not",
+        "so", "just", "have", "has", "had", "will", "would", "can", "could", "im", "i'm", "it's",
+        "dont", "don't", "really", "very", "too", "about", "from", "if", "all", "there", "here",
+    })
+
+    def _english_ratio(self, words: List[str]) -> float:
+        if not words:
+            return 0.0
+        return sum(1 for w in words if w in self._ENGLISH_FUNCTION_WORDS) / len(words)
 
     def _detect_by_script(self, text: str) -> Optional[str]:
         """Detect language from Unicode script blocks."""
@@ -349,6 +372,11 @@ class LanguageService:
                 script_counts["ja"] = script_counts.get("ja", 0) + 1
 
         if not script_counts:
+            return None
+
+        # Ignore a stray non-Latin word inside an otherwise Latin-script (English/Hinglish) text
+        latin_letters = sum(1 for ch in text if ch.isascii() and ch.isalpha())
+        if sum(script_counts.values()) < 0.3 * (latin_letters + sum(script_counts.values())):
             return None
 
         # Devanagari is shared by Hindi and Marathi – use 'hi' as default
@@ -378,12 +406,12 @@ class LanguageService:
 
     def _detect_romanised_indic(self, text: str) -> Optional[str]:
         """Detect Romanised Indic (mostly covers Hinglish already, but also Telugu/Tamil transliteration)."""
-        text_lower = text.lower()
+        tokens = set(re.findall(r"[a-z]+", text.lower()))
         # Telugu transliteration markers
-        if any(word in text_lower for word in ["nenu", "meeru", "undi", "ledu", "chestanu", "akkada"]):
+        if tokens & {"nenu", "meeru", "undi", "ledu", "chestanu", "akkada"}:
             return "hinglish"  # treat transliterated as hinglish-style
         # Tamil transliteration markers
-        if any(word in text_lower for word in ["naan", "ungalukku", "vanakkam", "romba", "enna"]):
+        if tokens & {"naan", "ungalukku", "vanakkam", "romba", "enna"}:
             return "hinglish"
         return None
 

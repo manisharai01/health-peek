@@ -21,13 +21,13 @@ class PyObjectId(ObjectId):
 # Authentication Models
 class UserCreate(BaseModel):
     email: EmailStr
-    password: str = Field(..., min_length=6)
-    full_name: Optional[str] = None
+    password: str = Field(..., min_length=6, max_length=128)
+    full_name: Optional[str] = Field(None, max_length=100)
     profile_image: Optional[str] = None
 
 class UserLogin(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(..., min_length=1, max_length=128)
 
 class UserResponse(BaseModel):
     id: str
@@ -36,9 +36,10 @@ class UserResponse(BaseModel):
     profile_image: Optional[str] = None
     created_at: datetime
     is_active: bool = True
+    is_admin: bool = False
 
 class UserUpdate(BaseModel):
-    full_name: Optional[str] = None
+    full_name: Optional[str] = Field(None, max_length=100)
     profile_image: Optional[str] = None
 
 class Token(BaseModel):
@@ -62,6 +63,10 @@ class AnalysisResponse(BaseModel):
     emoji_analysis: Optional[dict] = None
     timestamp: datetime
     analysis_id: Optional[str] = None
+    language: Optional[str] = None
+    scores: Optional[dict] = None             # positive / negative / neutral / compound
+    risk: Optional[dict] = None               # level none|low|moderate|high, crisis, indicators, message
+    support_resources: List[dict] = []        # helplines, only when risk is moderate or high
 
 class BulkAnalysisResponse(BaseModel):
     results: List[AnalysisResponse]
@@ -72,17 +77,27 @@ class BulkAnalysisResponse(BaseModel):
 class DashboardResponse(BaseModel):
     wellbeingScore: float
     riskLevel: str
-    communicationFrequency: int
+    communicationFrequency: int               # messages analysed in the range (a count)
     description: str
     totalAnalyses: int
     averageConfidence: float
     sentimentDistribution: dict
+    messagesPerDay: float = 0.0
+    activeDays: int = 0
+    trend: str = "insufficient_data"          # improving | declining | stable | insufficient_data
+    topEmotions: List[dict] = []
+    sourceBreakdown: dict = {}
+    isEmpty: bool = False
 
 class MoodTrendPoint(BaseModel):
-    date: str
+    date: str                                 # user-local day, YYYY-MM-DD
     sentiment: str
     confidence: float
     count: int
+    positive: int = 0
+    negative: int = 0
+    neutral: int = 0
+    averageScore: float = 0.0
 
 class MoodTrendsResponse(BaseModel):
     trends: List[MoodTrendPoint]
@@ -105,13 +120,19 @@ class SuggestionsResponse(BaseModel):
 class ChatImportRequest(BaseModel):
     content: str = Field(..., min_length=10)
     format_type: Optional[str] = None        # 'whatsapp', 'telegram', 'discord', 'generic'
-    current_user_name: Optional[str] = None  # To identify "you" vs "other"
+    current_user_name: Optional[str] = Field(None, max_length=100)  # To identify "you" vs "other"
     language: Optional[str] = None           # Force language: 'hi', 'hinglish', 'es', …
+    tz_offset: Optional[int] = Field(None, ge=-900, le=900)  # JS getTimezoneOffset() of the chat's phone
 
 class ChatImportStartRequest(BaseModel):
     format_type: Optional[str] = None
-    current_user_name: Optional[str] = None
+    current_user_name: Optional[str] = Field(None, max_length=100)
     language: Optional[str] = None
+    tz_offset: Optional[int] = Field(None, ge=-900, le=900)
+
+class ChatPreviewRequest(BaseModel):
+    content: str = Field(..., min_length=1)  # the first part of the export is enough
+    format_type: Optional[str] = None
 
 class ChatImportChunkRequest(BaseModel):
     index: int = Field(..., ge=0)            # parts must be uploaded in order, starting at 0
@@ -137,3 +158,4 @@ class ChatAnalysisResponse(BaseModel):
     conversation_period: dict
     total_messages_analyzed: int
     format_detected: str
+    summary: Optional[dict] = None   # health_score, overall_health, your_name, saved_to_dashboard, insights…

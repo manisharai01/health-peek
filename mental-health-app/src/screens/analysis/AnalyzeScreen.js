@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useRef } from 'react';
+import React, { useState, useCallback, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -12,11 +12,12 @@ import {
   Image,
   ActivityIndicator,
   PermissionsAndroid,
+  Linking,
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import AudioRecorderPlayer from 'react-native-audio-recorder-player';
-import { analysisService, voiceService } from '../../services';
+import { analysisService, voiceService, isUnauthorizedError } from '../../services';
 import { useAnalysis } from '../../context/AnalysisContext';
 import { AnalysisResultCard } from '../../components/AnalysisComponents';
 import { LoadingOverlay, ErrorBanner } from '../../components/CommonComponents';
@@ -35,33 +36,69 @@ export default function AnalyzeScreen({ navigation }) {
   const [isRecording, setIsRecording] = useState(false);
   const [voiceProcessing, setVoiceProcessing] = useState(false);
   const [recordDuration, setRecordDuration] = useState('00:00');
+  // null = not checked yet, true/false = server reported availability
+  const [voiceAvailable, setVoiceAvailable] = useState(null);
   const audioRecorderPlayer = useRef(new AudioRecorderPlayer()).current;
+  const recordingRef = useRef(false);
+
+  // Release the microphone if the screen unmounts mid-recording.
+  useEffect(() => () => {
+    if (recordingRef.current) {
+      audioRecorderPlayer.stopRecorder().catch(() => {});
+    }
+    audioRecorderPlayer.removeRecordBackListener();
+  }, [audioRecorderPlayer]);
+
+  // Ask the server whether voice analysis is configured before offering the record button.
+  useEffect(() => {
+    if (mode !== 'voice' || voiceAvailable !== null) return;
+    let cancelled = false;
+    voiceService.getStatus()
+      .then((status) => { if (!cancelled) setVoiceAvailable(status?.initialized !== false); })
+      .catch(() => { if (!cancelled) setVoiceAvailable(true); }); // unknown: let the upload report errors
+    return () => { cancelled = true; };
+  }, [mode, voiceAvailable]);
 
   const requestMicPermission = async () => {
-    if (Platform.OS === 'android') {
-      const granted = await PermissionsAndroid.request(
-        PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-        {
-          title: 'Microphone Permission',
-          message: 'Health Peek needs microphone access to analyze your voice.',
-          buttonPositive: 'Allow',
-        },
-      );
-      return granted === PermissionsAndroid.RESULTS.GRANTED;
-    }
-    return true;
+    if (Platform.OS !== 'android') return 'granted';
+    const already = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
+    if (already) return 'granted';
+    const result = await PermissionsAndroid.request(
+      PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+      {
+        title: 'Microphone permission',
+        message: 'Health Peek needs the microphone to record a short voice note for analysis. Audio is only used for this analysis.',
+        buttonPositive: 'Allow',
+        buttonNegative: 'Not now',
+      },
+    );
+    if (result === PermissionsAndroid.RESULTS.GRANTED) return 'granted';
+    if (result === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) return 'blocked';
+    return 'denied';
   };
 
   const startVoiceRecording = useCallback(async () => {
-    const hasPermission = await requestMicPermission();
-    if (!hasPermission) {
-      Alert.alert('Permission Required', 'Microphone permission is needed for voice analysis.');
+    const permission = await requestMicPermission();
+    if (permission === 'blocked') {
+      Alert.alert(
+        'Microphone access is off',
+        'To use voice analysis, allow microphone access for Health Peek in your phone settings.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Open settings', onPress: () => Linking.openSettings().catch(() => {}) },
+        ],
+      );
+      return;
+    }
+    if (permission !== 'granted') {
+      Alert.alert('Microphone needed', 'Voice analysis needs microphone access. You can still type your message in the Text tab.');
       return;
     }
     setError(null);
     setResult(null);
     try {
       await audioRecorderPlayer.startRecorder();
+      recordingRef.current = true;
       audioRecorderPlayer.addRecordBackListener((e) => {
         const secs = Math.floor(e.currentPosition / 1000);
         const mins = Math.floor(secs / 60);
@@ -72,37 +109,44 @@ export default function AnalyzeScreen({ navigation }) {
       });
       setIsRecording(true);
     } catch (err) {
-      setError('Failed to start recording: ' + err.message);
+      recordingRef.current = false;
+      setError('Could not start recording. Make sure no other app is using the microphone and try again.');
     }
   }, [audioRecorderPlayer]);
 
   const stopAndAnalyzeVoice = useCallback(async () => {
+    let filePath;
     try {
-      const filePath = await audioRecorderPlayer.stopRecorder();
+      filePath = await audioRecorderPlayer.stopRecorder();
+    } catch {
+      // MediaRecorder throws when stopped right after starting (no audio captured)
+      filePath = null;
+    } finally {
+      recordingRef.current = false;
       audioRecorderPlayer.removeRecordBackListener();
       setIsRecording(false);
       setRecordDuration('00:00');
-      setVoiceProcessing(true);
-      setError(null);
+    }
+    if (!filePath) {
+      setError('That recording was too short. Hold on a little longer and speak clearly.');
+      return;
+    }
 
-      const data = await voiceService.analyzeAudio(filePath, 'audio/wav');
-      setResult(data);
+    setVoiceProcessing(true);
+    setError(null);
+    try {
+      const data = await voiceService.analyzeAudio(filePath);
       if (data?.text) {
+        setResult(data);
         addAnalysis(data.text, data);
-      }
-
-      if (
-        data?.sentiment?.toLowerCase() === 'negative' &&
-        data?.confidence > 0.7
-      ) {
-        Alert.alert(
-          'High Risk Detected',
-          'This voice message shows signs of significant distress. If you or someone you know needs help, please reach out to a mental health professional or call a crisis helpline.',
-          [{ text: 'I Understand', style: 'cancel' }],
-        );
+      } else {
+        // `message` explains why (e.g. no speech detected); there is nothing to analyse.
+        setResult(null);
+        setError(data?.message || "We couldn't hear any speech in that recording. Please try again.");
       }
     } catch (err) {
-      setError(err.message || 'Voice analysis failed');
+      if (err?.status === 503) setVoiceAvailable(false);
+      if (!isUnauthorizedError(err)) setError(err.message || 'Voice analysis failed. Please try again.');
     } finally {
       setVoiceProcessing(false);
     }
@@ -127,20 +171,8 @@ export default function AnalyzeScreen({ navigation }) {
       const data = await analysisService.analyzeMessage(trimmed);
       setResult(data);
       addAnalysis(trimmed, data);
-
-      // Crisis detection
-      if (
-        data.sentiment?.toLowerCase() === 'negative' &&
-        data.confidence > 0.7
-      ) {
-        Alert.alert(
-          'High Risk Detected',
-          'This message shows signs of significant distress. If you or someone you know needs help, please reach out to a mental health professional or call a crisis helpline.',
-          [{ text: 'I Understand', style: 'cancel' }]
-        );
-      }
     } catch (err) {
-      setError(err.message);
+      if (!isUnauthorizedError(err)) setError(err.message || 'Analysis failed. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -244,7 +276,7 @@ export default function AnalyzeScreen({ navigation }) {
                       end={{ x: 1, y: 0 }}
                       style={[styles.analyzeBtn, (!message.trim() || loading) && styles.analyzeBtnDisabled]}
                     >
-                      <MaterialIcons name="analytics" size={16} color="#FFF" style={{ marginRight: 6 }} />
+                      <MaterialIcons name="analytics" size={16} color="#FFF" style={styles.analyzeIcon} />
                       <Text style={styles.analyzeBtnText}>
                         {loading ? 'Analyzing...' : 'Analyze'}
                       </Text>
@@ -263,6 +295,18 @@ export default function AnalyzeScreen({ navigation }) {
                 Record your voice to analyze emotions and sentiment
               </Text>
 
+              {voiceAvailable === false ? (
+                <View style={styles.voiceUnavailable}>
+                  <MaterialIcons name="mic-off" size={36} color={COLORS.textLight} />
+                  <Text style={styles.voiceUnavailableTitle}>Voice analysis is unavailable right now</Text>
+                  <Text style={styles.voiceUnavailableText}>
+                    You can still type or paste what you want to say in the Text tab.
+                  </Text>
+                  <TouchableOpacity style={styles.retryBtn} onPress={() => setVoiceAvailable(null)}>
+                    <Text style={styles.retryBtnText}>Check again</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : (
               <View style={styles.voiceCenter}>
                 {isRecording && (
                   <View style={styles.recordingIndicator}>
@@ -273,7 +317,7 @@ export default function AnalyzeScreen({ navigation }) {
 
                 <TouchableOpacity
                   onPress={isRecording ? stopAndAnalyzeVoice : startVoiceRecording}
-                  disabled={voiceProcessing}
+                  disabled={voiceProcessing || voiceAvailable === null}
                   activeOpacity={0.8}
                   style={styles.voiceRecordBtnOuter}
                 >
@@ -300,9 +344,10 @@ export default function AnalyzeScreen({ navigation }) {
                 </Text>
 
                 {voiceProcessing && (
-                  <ActivityIndicator size="large" color={COLORS.primary} style={{ marginTop: SPACING.md }} />
+                  <ActivityIndicator size="large" color={COLORS.primary} style={styles.voiceSpinner} />
                 )}
               </View>
+              )}
             </View>
 
             {/* Voice transcription in result */}
@@ -564,6 +609,20 @@ const makeStyles = (COLORS, GRADIENTS) => StyleSheet.create({
     color: COLORS.textSecondary,
     marginBottom: SPACING.xs,
   },
+  voiceSpinner: { marginTop: SPACING.md },
+  analyzeIcon: { marginRight: 6 },
+  voiceUnavailable: { alignItems: 'center', paddingVertical: SPACING.xl, gap: SPACING.sm },
+  voiceUnavailableTitle: { ...FONTS.semiBold, fontSize: FONTS.sizes.md, color: COLORS.text, textAlign: 'center' },
+  voiceUnavailableText: { ...FONTS.regular, fontSize: FONTS.sizes.sm, color: COLORS.textSecondary, textAlign: 'center', lineHeight: 20 },
+  retryBtn: {
+    marginTop: SPACING.sm,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.sm,
+    borderRadius: RADIUS.full,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+  retryBtnText: { ...FONTS.semiBold, fontSize: FONTS.sizes.sm, color: COLORS.primary },
   transcriptionText: {
     ...FONTS.regular,
     fontSize: FONTS.sizes.lg,

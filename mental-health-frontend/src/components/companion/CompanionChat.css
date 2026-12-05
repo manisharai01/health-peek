@@ -1,7 +1,8 @@
 .companion-container {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 80px);
+  height: calc(100vh - 140px);
+  min-height: 420px;
   max-width: 780px;
   margin: 0 auto;
   background: #fff;
@@ -76,8 +77,19 @@
   flex-shrink: 0;
 }
 
+.message-stack {
+  display: flex;
+  flex-direction: column;
+  max-width: 78%;
+  min-width: 0;
+}
+
+.message-row.user .message-stack {
+  align-items: flex-end;
+}
+
 .message-bubble {
-  max-width: 68%;
+  max-width: 100%;
   padding: 11px 16px;
   border-radius: 18px;
   font-size: 14.5px;
@@ -193,4 +205,73 @@
   padding: 4px 0 8px;
   margin: 0;
   background: #fff;
+}
+
+.message-bubble.error {
+  background: #fff7ed;
+  color: #9a3412;
+  border: 1px solid #fed7aa;
+}
+
+.companion-retry-btn {
+  display: block;
+  margin-top: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid #fdba74;
+  background: #ffffff;
+  color: #9a3412;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.companion-retry-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.message-stack .support-card {
+  margin-top: 8px;
+}
+
+@media (max-width: 768px) {
+  .companion-container {
+    height: calc(100vh - 170px);
+    height: calc(100dvh - 170px);
+    min-height: 360px;
+    border-radius: 12px;
+  }
+
+  .companion-header {
+    padding: 12px 16px;
+  }
+
+  .companion-messages {
+    padding: 14px 12px;
+  }
+
+  .message-stack {
+    max-width: 86%;
+  }
+
+  .companion-input-area {
+    padding: 10px 12px;
+  }
+
+  .companion-input {
+    font-size: 16px; /* stops iOS zooming into the field */
+  }
+}
+
+[data-theme="dark"] .message-bubble.error {
+  background: rgba(251, 146, 60, 0.12) !important;
+  color: #fdba74 !important;
+  border-color: rgba(251, 146, 60, 0.4) !important;
+}
+
+[data-theme="dark"] .companion-retry-btn {
+  background: transparent !important;
+  color: #fdba74 !important;
+  border-color: rgba(251, 146, 60, 0.5) !important;
 }

@@ -7,10 +7,10 @@ import {
   StyleSheet,
   Alert,
   ActivityIndicator,
-  Platform,
 } from 'react-native';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
-import { dashboardService } from '../../services';
+import { dashboardService, isUnauthorizedError } from '../../services';
+import { CONFIG } from '../../config';
 import { TimeRangeSelector } from '../../components/CommonComponents';
 import LinearGradient from 'react-native-linear-gradient';
 import { FONTS, SPACING, RADIUS, SHADOWS } from '../../theme';
@@ -56,9 +56,8 @@ export default function ExportScreen() {
     setDownloading(report.key);
     try {
       await dashboardService.downloadReport(report.endpoint, timeRange);
-      Alert.alert('Success', `${report.title} downloaded successfully.`);
     } catch (err) {
-      Alert.alert('Error', err.message || 'Failed to download report.');
+      if (!isUnauthorizedError(err)) Alert.alert("Couldn't create the report", err.message || 'Failed to download the report.');
     } finally {
       setDownloading(null);
     }
@@ -68,9 +67,8 @@ export default function ExportScreen() {
     setExporting(format);
     try {
       await dashboardService.exportData(timeRange, format);
-      Alert.alert('Success', `Data exported as ${format.toUpperCase()} successfully.`);
     } catch (err) {
-      Alert.alert('Error', err.message || 'Failed to export data.');
+      if (!isUnauthorizedError(err)) Alert.alert("Couldn't export your data", err.message || 'Failed to export data.');
     } finally {
       setExporting(null);
     }
@@ -79,7 +77,7 @@ export default function ExportScreen() {
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.scroll}>
       <View style={styles.headingRow}>
-        <MaterialIcons name="upload-file" size={26} color={COLORS.text} style={{ marginRight: SPACING.sm }} />
+        <MaterialIcons name="upload-file" size={26} color={COLORS.text} style={styles.headingIcon} />
         <Text style={styles.heading}>Export & Reports</Text>
       </View>
       <Text style={styles.subheading}>Download reports or export your data</Text>
@@ -87,7 +85,7 @@ export default function ExportScreen() {
       {/* Time Range */}
       <View style={styles.rangeSection}>
         <Text style={styles.sectionTitle}>Time Period</Text>
-        <TimeRangeSelector value={timeRange} onChange={setTimeRange} />
+        <TimeRangeSelector value={timeRange} onChange={setTimeRange} options={CONFIG.REPORT_TIME_RANGES} />
       </View>
 
       {/* Reports */}
@@ -96,7 +94,7 @@ export default function ExportScreen() {
         <View key={report.key} style={styles.card}>
           <View style={styles.cardBody}>
             <MaterialIcons name={report.icon} size={28} color={COLORS.primary} style={styles.cardIconStyle} />
-            <View style={{ flex: 1 }}>
+            <View style={styles.flex1}>
               <Text style={styles.cardTitle}>{report.title}</Text>
               <Text style={styles.cardDesc}>{report.desc}</Text>
             </View>
@@ -132,9 +130,9 @@ export default function ExportScreen() {
             onPress={() => handleExport(fmt.key)}
             disabled={exporting === fmt.key}
           >
-            <MaterialIcons name={fmt.icon} size={36} color={COLORS.primary} style={{ marginBottom: SPACING.sm }} />
+            <MaterialIcons name={fmt.icon} size={36} color={COLORS.primary} style={styles.formatIcon} />
             {exporting === fmt.key ? (
-              <ActivityIndicator color={COLORS.primary} size="small" style={{ marginTop: 8 }} />
+              <ActivityIndicator color={COLORS.primary} size="small" style={styles.formatSpinner} />
             ) : (
               <>
                 <Text style={styles.exportLabel}>{fmt.label}</Text>
@@ -149,6 +147,10 @@ export default function ExportScreen() {
 }
 
 const makeStyles = (COLORS, GRADIENTS) => StyleSheet.create({
+  headingIcon: { marginRight: SPACING.sm },
+  flex1: { flex: 1 },
+  formatIcon: { marginBottom: SPACING.sm },
+  formatSpinner: { marginTop: 8 },
   container: { flex: 1, backgroundColor: COLORS.background },
   scroll: { padding: SPACING.lg, paddingBottom: 60 },
   headingRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },

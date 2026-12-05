@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useCallback } from 'react';
-import { analysisService } from '../services';
+import { analysisService, isUnauthorizedError } from '../services';
 
 const AnalysisContext = createContext(null);
 
@@ -17,7 +17,7 @@ export function AnalysisProvider({ children }) {
       setAnalysisHistory(history);
       return history;
     } catch (err) {
-      if (err.message !== 'UNAUTHORIZED') {
+      if (!isUnauthorizedError(err)) {
         setError(err.message);
       }
       return [];
@@ -34,6 +34,8 @@ export function AnalysisProvider({ children }) {
       confidence: result.confidence,
       emotions: result.emotions,
       emoji_analysis: result.emoji_analysis,
+      scores: result.scores,
+      risk: result.risk,
       timestamp: result.timestamp || new Date().toISOString(),
     };
 

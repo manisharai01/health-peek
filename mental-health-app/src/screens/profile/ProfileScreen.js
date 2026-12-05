@@ -13,13 +13,14 @@ import LinearGradient from 'react-native-linear-gradient';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
-import { authService } from '../../services';
+import { authService, isUnauthorizedError } from '../../services';
+import { CONFIG } from '../../config';
 import { FONTS, SPACING, RADIUS, SHADOWS } from '../../theme';
 
 export default function ProfileScreen({ navigation }) {
   const { user, logout, updateUser } = useAuth();
   const { colors, gradients, mode, toggleTheme, isDark } = useTheme();
-  const styles = makeStyles(colors);
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
 
   // Backend stores the display name as `full_name`. Read both for safety.
   const displayName = user?.full_name || user?.name || '';
@@ -28,7 +29,10 @@ export default function ProfileScreen({ navigation }) {
   const [saving, setSaving] = useState(false);
 
   const handleSave = async () => {
-    if (!name.trim()) return;
+    if (!name.trim()) {
+      Alert.alert('Name required', 'Please enter your name.');
+      return;
+    }
     setSaving(true);
     try {
       // Backend expects `full_name` (UserUpdate schema).
@@ -40,9 +44,8 @@ export default function ProfileScreen({ navigation }) {
         name: updated?.full_name ?? name.trim(),
       });
       setEditing(false);
-      Alert.alert('Success', 'Profile updated.');
     } catch (err) {
-      Alert.alert('Error', err.message || 'Failed to update profile.');
+      if (!isUnauthorizedError(err)) Alert.alert("Couldn't save", err.message || 'Failed to update your profile.');
     } finally {
       setSaving(false);
     }
@@ -92,6 +95,10 @@ export default function ProfileScreen({ navigation }) {
               onChangeText={setName}
               placeholder="Your name"
               placeholderTextColor={colors.textLight}
+              maxLength={100}
+              autoFocus
+              returnKeyType="done"
+              onSubmitEditing={handleSave}
             />
             <TouchableOpacity style={styles.saveBtn} onPress={handleSave} disabled={saving}>
               <Text style={styles.saveBtnText}>{saving ? '...' : 'Save'}</Text>
@@ -106,7 +113,7 @@ export default function ProfileScreen({ navigation }) {
         ) : (
           <View style={styles.infoRow}>
             <Text style={styles.infoText}>{displayName || 'Not set'}</Text>
-            <TouchableOpacity onPress={() => setEditing(true)}>
+            <TouchableOpacity onPress={() => { setName(displayName); setEditing(true); }}>
               <Text style={styles.editLink}>Edit</Text>
             </TouchableOpacity>
           </View>
@@ -136,7 +143,7 @@ export default function ProfileScreen({ navigation }) {
               color={colors.primary}
             />
           </View>
-          <View style={{ flex: 1 }}>
+          <View style={styles.flex1}>
             <Text style={styles.menuText}>{isDark ? 'Dark Mode' : 'Light Mode'}</Text>
             <Text style={styles.themeSubtle}>
               Tap to switch to {isDark ? 'light' : 'dark'} theme
@@ -175,7 +182,7 @@ export default function ProfileScreen({ navigation }) {
         {user?.is_admin && (
           <TouchableOpacity
             style={[styles.menuItem, styles.adminMenuItem]}
-            onPress={() => navigation.navigate('Blogs', { screen: 'AdminBlog' })}
+            onPress={() => navigation.navigate('Blogs', { screen: 'AdminBlog', initial: false })}
           >
             <MaterialIcons name="create" size={20} color={colors.primary} style={styles.menuIconStyle} />
             <Text style={[styles.menuText, { color: colors.primary }]}>Write Article</Text>
@@ -189,12 +196,13 @@ export default function ProfileScreen({ navigation }) {
         <Text style={styles.logoutText}>Sign Out</Text>
       </TouchableOpacity>
 
-      <Text style={styles.versionText}>Health Peek v1.0.0 · {mode} mode</Text>
+      <Text style={styles.versionText}>Health Peek v{CONFIG.APP_VERSION} · {mode} mode</Text>
     </ScrollView>
   );
 }
 
 const makeStyles = (colors) => StyleSheet.create({
+  flex1: { flex: 1 },
   container: { flex: 1, backgroundColor: colors.background },
   scroll: { paddingBottom: 60 },
   headerGradient: {

@@ -536,3 +536,21 @@
     position: static !important;
   }
 }
+
+/* Share feedback ("Link copied") */
+.article-share-status {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #059669;
+  margin-right: 8px;
+  align-self: center;
+}
+
+.blog-view-error-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+[data-theme="dark"] .article-share-status { color: #6ee7b7 !important; }

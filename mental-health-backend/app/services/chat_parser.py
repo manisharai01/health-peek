@@ -1,357 +1,483 @@
 """
 Chat Import Parser Service
-Supports multiple chat formats: WhatsApp, Telegram, Discord, iMessage, and more
-Extracts messages, timestamps, participants, and metadata
+
+Formats
+───────
+* WhatsApp  – Android ("31/12/23, 10:30 pm - Name: text") and iOS ("[31/12/23, 10:30:45 PM] Name: text")
+              exports in any locale: DD/MM or MM/DD (auto-detected), 2/4-digit years, '/', '.' or '-'
+              separators, 12h (AM/PM, am/pm, a.m.) or 24h clocks, invisible direction marks,
+              narrow no-break spaces, multi-line messages, media / deleted placeholders and
+              system notices.
+* Telegram  – Telegram Desktop JSON export (result.json) and copied text
+              ("Name, [31.12.2023 22:30]" followed by the message lines).
+* Discord   – DiscordChatExporter plain-text ("[12/31/2023 10:30 PM] name" + message lines).
+* Generic   – "[2023-12-31 22:30] Name: text", "2023-12-31 22:30 Name: text" or plain "Name: text"
+              (timestamps are synthesised when the export has none; has_timestamps=False).
+
+Each message: {timestamp, sender, message, platform, kind: text|media|deleted}
 """
 
-import re
-from datetime import datetime
-from typing import List, Dict, Tuple, Optional
+from __future__ import annotations
+
+import json
 import logging
+import re
+from datetime import datetime, timedelta
+from typing import Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
+_INVISIBLE = "‎‏‪‫‬‭‮﻿⁦⁧⁨⁩"
+_INVISIBLE_RE = re.compile(f"[{_INVISIBLE}]")
+_SPACES_RE = re.compile(r"[    ]")
+
+_DATE = r"\d{1,4}[./\-]\d{1,2}[./\-]\d{1,4}"
+_TIME = r"\d{1,2}[:.]\d{2}(?:[:.]\d{2})?"
+_AMPM = r"(?:\s*(?P<ampm>[AaPp]\.?\s?[Mm]\.?))?"
+
+# WhatsApp iOS: [31/12/23, 10:30:45 PM] Name: text
+_WA_BRACKET = re.compile(rf"^\[(?P<date>{_DATE}),?\s+(?P<time>{_TIME}){_AMPM}\]\s*(?P<rest>.*)$")
+# WhatsApp Android (and many other exporters): 31/12/23, 10:30 pm - Name: text
+_WA_DASH = re.compile(rf"^(?P<date>{_DATE}),?\s+(?P<time>{_TIME}){_AMPM}\s*[-–—]\s+(?P<rest>.*)$")
+# Telegram copied text header: "Name, [31.12.2023 22:30]"
+_TG_HEADER = re.compile(rf"^(?P<sender>[^\[\]]{{1,80}}?),\s*\[(?P<date>{_DATE}),?\s+(?P<time>{_TIME}){_AMPM}\]\s*$")
+# Telegram/other: "[31.12.2023 22:30] Name: text"
+_TG_INLINE = re.compile(rf"^\[(?P<date>{_DATE})\s+(?P<time>{_TIME}){_AMPM}\]\s*(?P<rest>[^:]{{1,80}}:\s.*)$")
+# DiscordChatExporter TXT header: "[12/31/2023 10:30 PM] name"
+_DISCORD_HEADER = re.compile(rf"^\[(?P<date>{_DATE})\s+(?P<time>{_TIME}){_AMPM}\]\s+(?P<sender>[^:\[\]]{{1,80}})$")
+# Generic with ISO-ish timestamp: "[2023-12-31 22:30:45] Name: text" or "2023-12-31T22:30 Name: text"
+_GENERIC_TS = re.compile(
+    r"^\[?(?P<ts>\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4}[ ,]+\d{1,2}:\d{2}(?::\d{2})?)\]?"
+    r"\s*[-–]?\s*(?P<sender>[^:\n]{1,60}?):\s+(?P<text>.*)$"
+)
+# Plain "Name: text"
+_GENERIC_PLAIN = re.compile(r"^(?P<sender>[^:\n]{1,40}?):\s+(?P<text>.*\S.*)$")
+
+_SENDER_SPLIT = re.compile(r"^(?P<sender>[^:]{1,80}?):\s?(?P<text>.*)$", re.DOTALL)
+
+_MEDIA_RE = re.compile(
+    r"^(?:<media omitted>|<attached:.*>|(?:image|video|audio|sticker|gif|document|contact card|"
+    r"photo|voice message|file) omitted|null|.+\(file attached\)|location: https?://\S+|"
+    r"live location shared|missed (?:group )?(?:voice|video) call|(?:voice|video) call(?:,.*)?|"
+    r"view once (?:photo|video|message)|<[^<>]{2,40}>)$",
+    re.IGNORECASE,
+)
+_DELETED_RE = re.compile(
+    r"^(?:this message was deleted\.?|you deleted this message\.?|message deleted|"
+    r"waiting for this message.*|this message has been deleted\.?)$",
+    re.IGNORECASE,
+)
+_EDITED_SUFFIX = re.compile(r"\s*<this message was edited>\s*$", re.IGNORECASE)
+
+# System notices that look like "Name: text" lines but are not messages
+_SYSTEM_SENDERS = re.compile(
+    r"(?:\bchanged (?:the )?(?:subject|group|this group)|\badded\b|\bremoved\b|\bleft$|\bjoined\b|"
+    r"\bcreated group\b|security code|end-to-end encrypted|disappearing messages)",
+    re.IGNORECASE,
+)
+
+
+def _clean(line: str) -> str:
+    return _SPACES_RE.sub(" ", _INVISIBLE_RE.sub("", line)).rstrip("\r")
+
+
+def _clean_sender(sender: str) -> str:
+    sender = _INVISIBLE_RE.sub("", sender).strip()
+    sender = re.sub(r"^~\s*", "", sender)  # WhatsApp marks non-contacts as "~ Name"
+    return re.sub(r"\s+", " ", sender).strip()
+
+
+def _classify(text: str) -> Tuple[str, str]:
+    text = _EDITED_SUFFIX.sub("", text).strip()
+    if not text:
+        return "media", "<media>"
+    if _DELETED_RE.match(text):
+        return "deleted", text
+    if _MEDIA_RE.match(text):
+        return "media", text
+    return "text", text
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Date / time handling
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _split_date(date_str: str) -> Optional[Tuple[int, int, int, str]]:
+    parts = re.split(r"[./\-]", date_str)
+    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+        return None
+    sep = re.search(r"[./\-]", date_str).group(0)
+    return int(parts[0]), int(parts[1]), int(parts[2]), sep
+
+
+def detect_date_order(samples: List[Tuple[str, Optional[str]]]) -> str:
+    """
+    Decide how to read numeric dates: 'DMY', 'MDY' or 'YMD'.
+    samples: (date_str, ampm) tuples from message headers in file order.
+    """
+    firsts, seconds, seps, ampms = [], [], set(), []
+    for date_str, ampm in samples:
+        split = _split_date(date_str)
+        if not split:
+            continue
+        a, b, _, sep = split
+        if a > 31 or len(date_str.split(sep)[0]) == 4:
+            return "YMD"
+        firsts.append(a)
+        seconds.append(b)
+        seps.add(sep)
+        if ampm:
+            ampms.append(ampm)
+    if any(a > 12 for a in firsts):
+        return "DMY"
+    if any(b > 12 for b in seconds):
+        return "MDY"
+
+    # Ambiguous (every day ≤ 12): pick the reading in which the chat is chronological
+    def inversions(order: str) -> int:
+        prev, count = None, 0
+        for a, b in zip(firsts, seconds):
+            key = (b, a) if order == "DMY" else (a, b)
+            if prev and key < prev:
+                count += 1
+            prev = key
+        return count
+
+    inv_dmy, inv_mdy = inversions("DMY"), inversions("MDY")
+    if inv_dmy != inv_mdy:
+        return "DMY" if inv_dmy < inv_mdy else "MDY"
+    if "." in seps:
+        return "DMY"
+    # Uppercase AM/PM is the US (month-first) convention; lowercase am/pm or 24h → day-first
+    if ampms and all(x.replace(".", "").replace(" ", "").isupper() for x in ampms):
+        return "MDY"
+    return "DMY"
+
+
+def _to_datetime(date_str: str, time_str: str, ampm: Optional[str], order: str) -> Optional[datetime]:
+    split = _split_date(date_str)
+    if not split:
+        return None
+    a, b, c, _ = split
+    if order == "YMD":
+        year, month, day = a, b, c
+    elif order == "MDY":
+        month, day, year = a, b, c
+    else:
+        day, month, year = a, b, c
+    if year < 100:
+        year += 2000
+
+    t = re.split(r"[:.]", time_str)
+    hour, minute = int(t[0]), int(t[1])
+    second = int(t[2]) if len(t) > 2 else 0
+    if ampm:
+        marker = ampm.replace(".", "").replace(" ", "").lower()
+        if marker.startswith("p") and hour < 12:
+            hour += 12
+        elif marker.startswith("a") and hour == 12:
+            hour = 0
+    try:
+        return datetime(year, month, day, hour, minute, second)
+    except ValueError:
+        try:  # a single mis-ordered date (e.g. corrupted line): try swapping day and month
+            return datetime(year, day, month, hour, minute, second)
+        except ValueError:
+            return None
+
+
+_GENERIC_TS_FORMATS = [
+    "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M",
+    "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M",
+    "%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M", "%m/%d/%Y %H:%M", "%d/%m/%y %H:%M",
+]
+
+
+def _parse_generic_ts(ts: str) -> Optional[datetime]:
+    ts = re.sub(r"[ ,]+", " ", ts.strip())
+    for fmt in _GENERIC_TS_FORMATS:
+        try:
+            return datetime.strptime(ts, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Parser
+# ─────────────────────────────────────────────────────────────────────────────
 
 class ChatParser:
-    """Base parser class for chat imports"""
-    
+    """Chat export parser (stateless; safe to use from worker threads)."""
+
+    SAMPLE_LINES = 400
+
+    # ── Detection ────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _looks_like_json(content: str) -> bool:
+        head = content.lstrip()[:2000]
+        return head.startswith("{") and '"messages"' in content[:200000] or head.startswith("[{")
+
     @staticmethod
     def detect_format(content: str) -> str:
-        """
-        Detect chat format from content
-        Returns: 'whatsapp', 'telegram', 'discord', 'imessage', 'generic', or 'unknown'
-        """
-        lines = content.strip().split('\n')[:20]  # Check first 20 lines
-        
-        # WhatsApp patterns
-        whatsapp_patterns = [
-            r'\d{1,2}/\d{1,2}/\d{2,4},?\s+\d{1,2}:\d{2}\s*[AP]?M?\s*-\s*',  # 12/31/2023, 10:30 PM -
-            r'\[\d{1,2}/\d{1,2}/\d{2,4},?\s+\d{1,2}:\d{2}:\d{2}\s*[AP]?M?\]',  # [12/31/2023, 10:30:45 PM]
-        ]
-        
-        # Telegram patterns
-        telegram_patterns = [
-            r'\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}\s+[A-Za-z]',  # 31.12.2023 22:30 Name
-            r'\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}\s*-',  # 31.12.2023 22:30 -
-            r'\[\d{2}:\d{2}:\d{2}\]',  # [22:30:45]
-        ]
-        
-        # Discord patterns
-        discord_patterns = [
-            r'\[.*?\]\s+\d{1,2}-\w{3}-\d{2}\s+\d{1,2}:\d{2}\s+[AP]M',  # [Username] 31-Dec-23 10:30 PM
-        ]
-        
-        # iMessage/Messages patterns
-        imessage_patterns = [
-            r'\[\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\]',  # [2023-12-31 22:30:45]
-        ]
-        
-        for line in lines:
-            # Check WhatsApp
-            for pattern in whatsapp_patterns:
-                if re.search(pattern, line):
-                    return 'whatsapp'
-            
-            # Check Telegram
-            for pattern in telegram_patterns:
-                if re.search(pattern, line):
-                    return 'telegram'
-            
-            # Check Discord
-            for pattern in discord_patterns:
-                if re.search(pattern, line):
-                    return 'discord'
-            
-            # Check iMessage
-            for pattern in imessage_patterns:
-                if re.search(pattern, line):
-                    return 'imessage'
-        
-        # If has timestamps and names, it's generic chat format
-        if any(':' in line and len(line.split(':')) >= 2 for line in lines[:5]):
-            return 'generic'
-        
-        return 'unknown'
-    
+        """Return 'whatsapp', 'telegram', 'discord', 'generic' or 'unknown'."""
+        if ChatParser._looks_like_json(content):
+            return "telegram"
+        lines = [_clean(l) for l in content.splitlines()[:ChatParser.SAMPLE_LINES * 3]]
+        lines = [l.strip() for l in lines if l.strip()][:ChatParser.SAMPLE_LINES]
+        if not lines:
+            return "unknown"
+        def wa_line(l: str) -> bool:
+            m = _WA_BRACKET.match(l) or _WA_DASH.match(l)
+            return bool(m and ":" in m.group("rest"))
+
+        scores = {
+            "whatsapp": sum(1 for l in lines if wa_line(l)),
+            "telegram": sum(1 for l in lines if _TG_HEADER.match(l) or _TG_INLINE.match(l)),
+            "discord": sum(1 for l in lines if _DISCORD_HEADER.match(l)),
+            "generic": sum(1 for l in lines if _GENERIC_TS.match(l) or _GENERIC_PLAIN.match(l)),
+        }
+        # WhatsApp bracket lines also match the Telegram inline pattern; prefer WhatsApp on ties
+        best = max(("whatsapp", "telegram", "discord", "generic"), key=lambda k: scores[k])
+        if scores[best] == 0:
+            return "unknown"
+        if best == "generic" and scores["whatsapp"] >= scores["generic"] * 0.5:
+            return "whatsapp"
+        return best
+
+    # ── WhatsApp ─────────────────────────────────────────────────────────────
+
     @staticmethod
-    def parse_whatsapp(content: str) -> List[Dict]:
-        """
-        Parse WhatsApp chat export
-        Format: 12/31/2023, 10:30 PM - John: Message text
-        """
-        messages = []
-        
-        # Multiple WhatsApp patterns
-        patterns = [
-            # Pattern 1: 12/31/2023, 10:30 PM - John: Message
-            r'(\d{1,2}/\d{1,2}/\d{2,4}),?\s+(\d{1,2}:\d{2})\s*([AP]M)?\s*-\s*([^:]+):\s*(.+)',
-            # Pattern 2: [12/31/2023, 10:30:45 PM] John: Message
-            r'\[(\d{1,2}/\d{1,2}/\d{2,4}),?\s+(\d{1,2}:\d{2}:\d{2})\s*([AP]M)?\]\s*([^:]+):\s*(.+)',
-            # Pattern 3: 2023-12-31 22:30:45 - John: Message
-            r'(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s*-\s*([^:]+):\s*(.+)',
-        ]
-        
-        lines = content.split('\n')
-        current_message = None
-        
-        for line in lines:
-            line = line.strip()
-            if not line:
-                continue
-            
-            # Try each pattern
-            matched = False
-            for pattern in patterns:
-                match = re.match(pattern, line)
-                if match:
-                    # Save previous message if exists
-                    if current_message:
-                        messages.append(current_message)
-                    
-                    # Parse matched groups
-                    groups = match.groups()
-                    
-                    if len(groups) == 5:  # Pattern 1 or 2
-                        date_str, time_str, ampm, sender, text = groups
-                        timestamp_str = f"{date_str} {time_str}"
-                        if ampm:
-                            timestamp_str += f" {ampm}"
-                    else:  # Pattern 3
-                        date_str, time_str, sender, text = groups
-                        timestamp_str = f"{date_str} {time_str}"
-                    
-                    # Try to parse timestamp
-                    timestamp = ChatParser._parse_timestamp(timestamp_str)
-                    
-                    current_message = {
-                        'timestamp': timestamp,
-                        'sender': sender.strip(),
-                        'message': text.strip(),
-                        'platform': 'whatsapp'
-                    }
-                    matched = True
-                    break
-            
-            # If not matched, it's a continuation of previous message
-            if not matched and current_message:
-                current_message['message'] += '\n' + line
-        
-        # Add last message
-        if current_message:
-            messages.append(current_message)
-        
-        return messages
-    
+    def _wa_match(line: str):
+        return _WA_BRACKET.match(line) or _WA_DASH.match(line)
+
     @staticmethod
-    def parse_telegram(content: str) -> List[Dict]:
-        """
-        Parse Telegram chat export
-        Formats supported:
-        - 31.12.2023 22:30 - John: Message
-        - 31.12.2023 22:30 John Smith
-          Message text (on next line)
-        - [22:30:45] John: Message
-        """
-        messages = []
-        
-        lines = content.split('\n')
-        i = 0
-        
-        while i < len(lines):
-            line = lines[i].strip()
-            
-            if not line:
-                i += 1
-                continue
-            
-            # Pattern 1: 31.12.2023 22:30 John Smith (message on next line)
-            match = re.match(r'(\d{2}\.\d{2}\.\d{4})\s+(\d{2}:\d{2})\s+(.+)', line)
-            if match:
-                date_str, time_str, sender = match.groups()
-                timestamp_str = f"{date_str} {time_str}"
-                timestamp = ChatParser._parse_timestamp(timestamp_str, format_hint='telegram')
-                
-                # Get message from next line(s)
-                message_lines = []
-                i += 1
-                while i < len(lines):
-                    next_line = lines[i].strip()
-                    # Check if next line is a new message header
-                    if re.match(r'\d{2}\.\d{2}\.\d{4}\s+\d{2}:\d{2}\s+.+', next_line):
+    def parse_whatsapp(content: str, date_order: Optional[str] = None, platform: str = "whatsapp") -> Tuple[List[Dict], str]:
+        lines = content.splitlines()
+        if not date_order:
+            samples = []
+            for raw in lines:
+                m = ChatParser._wa_match(_clean(raw).strip())
+                if m:
+                    samples.append((m.group("date"), m.group("ampm")))
+                    if len(samples) >= 3000:
                         break
-                    if next_line:
-                        message_lines.append(next_line)
-                    i += 1
-                
-                if message_lines:
-                    messages.append({
-                        'timestamp': timestamp,
-                        'sender': sender.strip(),
-                        'message': '\n'.join(message_lines),
-                        'platform': 'telegram'
-                    })
-                continue
-            
-            # Pattern 2: 31.12.2023 22:30 - John: Message (inline)
-            match = re.match(r'(\d{2}\.\d{2}\.\d{4})\s+(\d{2}:\d{2})\s*-\s*([^:]+):\s*(.+)', line)
-            if match:
-                date_str, time_str, sender, text = match.groups()
-                timestamp_str = f"{date_str} {time_str}"
-                timestamp = ChatParser._parse_timestamp(timestamp_str, format_hint='telegram')
-                
-                messages.append({
-                    'timestamp': timestamp,
-                    'sender': sender.strip(),
-                    'message': text.strip(),
-                    'platform': 'telegram'
-                })
-                i += 1
-                continue
-            
-            # Pattern 3: [22:30:45] John: Message
-            match = re.match(r'\[(\d{2}:\d{2}:\d{2})\]\s*([^:]+):\s*(.+)', line)
-            if match:
-                time_str, sender, text = match.groups()
-                # Use today's date if only time provided
-                date_str = datetime.now().strftime('%d.%m.%Y')
-                timestamp_str = f"{date_str} {time_str}"
-                timestamp = ChatParser._parse_timestamp(timestamp_str, format_hint='telegram')
-                
-                messages.append({
-                    'timestamp': timestamp,
-                    'sender': sender.strip(),
-                    'message': text.strip(),
-                    'platform': 'telegram'
-                })
-                i += 1
-                continue
-            
-            # If no pattern matched, move to next line
-            i += 1
-        
-        return messages
-    
+            date_order = detect_date_order(samples)
+
+        messages: List[Dict] = []
+        current: Optional[Dict] = None
+        for raw in lines:
+            line = _clean(raw)
+            stripped = line.strip()
+            m = ChatParser._wa_match(stripped) if stripped else None
+            ts = _to_datetime(m.group("date"), m.group("time"), m.group("ampm"), date_order) if m else None
+            if m and ts:
+                if current:
+                    messages.append(current)
+                    current = None
+                rest = m.group("rest")
+                split = _SENDER_SPLIT.match(rest)
+                if not split or _SYSTEM_SENDERS.search(split.group("sender")) or len(split.group("sender")) > 60:
+                    continue  # system notice ("Messages are end-to-end encrypted", "X added Y", …)
+                sender = _clean_sender(split.group("sender"))
+                if not sender:
+                    continue
+                current = {"timestamp": ts, "sender": sender, "message": split.group("text").strip(), "platform": platform}
+            elif current is not None:
+                current["message"] += "\n" + line.strip() if current["message"] else line.strip()
+        if current:
+            messages.append(current)
+        return ChatParser._finalise(messages), date_order
+
+    # ── Telegram ─────────────────────────────────────────────────────────────
+
     @staticmethod
-    def parse_generic(content: str) -> List[Dict]:
-        """
-        Parse generic chat format
-        Tries to extract sender and message from common patterns
-        """
+    def parse_telegram_json(content: str) -> List[Dict]:
+        data = json.loads(content)
+        if isinstance(data, dict) and "messages" not in data and isinstance(data.get("chats"), dict):
+            chats = data["chats"].get("list") or []
+            data = max(chats, key=lambda c: len(c.get("messages") or []), default={})
+        raw_messages = data.get("messages", []) if isinstance(data, dict) else data
         messages = []
-        lines = content.split('\n')
-        
-        # Generic pattern: Sender: Message or [Timestamp] Sender: Message
-        pattern = r'(?:\[?([^\]]*)\]?\s*)?([^:]+):\s*(.+)'
-        
-        for line in lines:
-            line = line.strip()
-            if not line:
+        for m in raw_messages or []:
+            if not isinstance(m, dict) or m.get("type", "message") != "message":
                 continue
-            
-            match = re.match(pattern, line)
-            if match:
-                timestamp_str, sender, text = match.groups()
-                
-                # Try to parse timestamp if provided
-                timestamp = None
-                if timestamp_str:
-                    timestamp = ChatParser._parse_timestamp(timestamp_str.strip())
-                
-                if not timestamp:
-                    timestamp = datetime.now()
-                
-                messages.append({
-                    'timestamp': timestamp,
-                    'sender': sender.strip(),
-                    'message': text.strip(),
-                    'platform': 'generic'
-                })
-        
-        return messages
-    
-    @staticmethod
-    def _parse_timestamp(timestamp_str: str, format_hint: str = None) -> datetime:
-        """
-        Try to parse timestamp from various formats
-        """
-        formats = [
-            # WhatsApp formats
-            '%m/%d/%Y, %I:%M %p',
-            '%m/%d/%Y %I:%M %p',
-            '%m/%d/%y, %I:%M %p',
-            '%m/%d/%y %I:%M %p',
-            '%d/%m/%Y, %H:%M',
-            '%d/%m/%Y %H:%M',
-            '%Y-%m-%d %H:%M:%S',
-            '%m/%d/%Y, %I:%M:%S %p',
-            
-            # Telegram formats
-            '%d.%m.%Y %H:%M',
-            '%d.%m.%Y %H:%M:%S',
-            
-            # Generic formats
-            '%Y-%m-%d %H:%M:%S',
-            '%Y-%m-%d %H:%M',
-            '%d-%m-%Y %H:%M:%S',
-            '%d-%m-%Y %H:%M',
-            '%H:%M:%S',
-            '%H:%M',
-        ]
-        
-        # Add format hint to front of list
-        if format_hint == 'telegram':
-            formats = ['%d.%m.%Y %H:%M'] + formats
-        elif format_hint == 'whatsapp':
-            formats = ['%m/%d/%Y, %I:%M %p'] + formats
-        
-        for fmt in formats:
+            text = m.get("text", "")
+            if isinstance(text, list):
+                text = "".join(part if isinstance(part, str) else str(part.get("text", "")) for part in text)
+            sender = m.get("from") or m.get("actor") or "Unknown"
             try:
-                return datetime.strptime(timestamp_str, fmt)
+                ts = datetime.fromisoformat(str(m.get("date", "")).replace("Z", ""))
             except ValueError:
                 continue
-        
-        # If all fail, try removing special characters and trying again
-        clean_timestamp = re.sub(r'[^\w\s:/]', '', timestamp_str)
-        for fmt in formats:
-            try:
-                return datetime.strptime(clean_timestamp, fmt)
-            except ValueError:
-                continue
-        
-        # Last resort: return current time
-        logger.warning(f"Could not parse timestamp: {timestamp_str}")
-        return datetime.now()
-    
+            has_media = any(m.get(k) for k in ("photo", "file", "media_type", "sticker_emoji", "poll"))
+            if not str(text).strip() and has_media:
+                text = "<media omitted>"
+            messages.append({"timestamp": ts, "sender": str(sender), "message": str(text), "platform": "telegram"})
+        return ChatParser._finalise(messages)
+
     @staticmethod
-    def parse(content: str, format_type: str = None) -> Tuple[List[Dict], str]:
-        """
-        Parse chat content and return messages
-        
-        Args:
-            content: Raw chat export text
-            format_type: Optional format hint ('whatsapp', 'telegram', etc.)
-        
-        Returns:
-            Tuple of (messages list, detected format)
-        """
-        # Detect format if not provided
-        if not format_type:
-            format_type = ChatParser.detect_format(content)
-        
-        logger.info(f"Parsing chat with format: {format_type}")
-        
-        # Parse based on format
-        if format_type == 'whatsapp':
-            messages = ChatParser.parse_whatsapp(content)
-        elif format_type == 'telegram':
-            messages = ChatParser.parse_telegram(content)
-        elif format_type in ['generic', 'unknown']:
-            messages = ChatParser.parse_generic(content)
+    def parse_telegram_text(content: str, date_order: Optional[str] = None) -> Tuple[List[Dict], str]:
+        lines = content.splitlines()
+        if not date_order:
+            samples = []
+            for raw in lines:
+                stripped = _clean(raw).strip()
+                m = _TG_HEADER.match(stripped) or _TG_INLINE.match(stripped)
+                if m:
+                    samples.append((m.group("date"), m.group("ampm")))
+                if len(samples) >= 3000:
+                    break
+            date_order = detect_date_order(samples)
+
+        messages, current = [], None
+        for raw in lines:
+            stripped = _clean(raw).strip()
+            header = _TG_HEADER.match(stripped)
+            inline = None if header else _TG_INLINE.match(stripped)
+            m = header or inline
+            ts = _to_datetime(m.group("date"), m.group("time"), m.group("ampm"), date_order) if m else None
+            if m and ts:
+                if current:
+                    messages.append(current)
+                if header:
+                    current = {"timestamp": ts, "sender": _clean_sender(header.group("sender")), "message": "", "platform": "telegram"}
+                else:
+                    split = _SENDER_SPLIT.match(inline.group("rest"))
+                    current = {"timestamp": ts, "sender": _clean_sender(split.group("sender")),
+                               "message": split.group("text").strip(), "platform": "telegram"}
+            elif current is not None and stripped:
+                current["message"] = f"{current['message']}\n{stripped}" if current["message"] else stripped
+        if current:
+            messages.append(current)
+        return ChatParser._finalise([m for m in messages if m["message"]]), date_order
+
+    # ── Discord ──────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def parse_discord(content: str, date_order: Optional[str] = None) -> Tuple[List[Dict], str]:
+        lines = content.splitlines()
+        if not date_order:
+            samples = [(m.group("date"), m.group("ampm")) for m in
+                       (_DISCORD_HEADER.match(_clean(l).strip()) for l in lines[:20000]) if m]
+            date_order = detect_date_order(samples[:3000])
+        messages, current = [], None
+        for raw in lines:
+            stripped = _clean(raw).strip()
+            m = _DISCORD_HEADER.match(stripped)
+            ts = _to_datetime(m.group("date"), m.group("time"), m.group("ampm"), date_order) if m else None
+            if m and ts:
+                if current:
+                    messages.append(current)
+                current = {"timestamp": ts, "sender": _clean_sender(m.group("sender")), "message": "", "platform": "discord"}
+            elif current is not None and stripped and not stripped.startswith("{Attachments}"):
+                current["message"] = f"{current['message']}\n{stripped}" if current["message"] else stripped
+        if current:
+            messages.append(current)
+        return ChatParser._finalise([m for m in messages if m["message"]]), date_order
+
+    # ── Generic ──────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def parse_generic(content: str) -> Tuple[List[Dict], bool]:
+        """Returns (messages, has_timestamps)."""
+        messages: List[Dict] = []
+        current = None
+        timestamps_found = 0
+        for raw in content.splitlines():
+            stripped = _clean(raw).strip()
+            if not stripped:
+                continue
+            m = _GENERIC_TS.match(stripped)
+            ts = _parse_generic_ts(m.group("ts")) if m else None
+            if m and ts:
+                timestamps_found += 1
+                if current:
+                    messages.append(current)
+                current = {"timestamp": ts, "sender": _clean_sender(m.group("sender")),
+                           "message": m.group("text").strip(), "platform": "generic"}
+                continue
+            p = _GENERIC_PLAIN.match(stripped)
+            if p and not re.search(r"https?$|^\d+$", p.group("sender").strip()) and len(p.group("sender").split()) <= 5:
+                if current:
+                    messages.append(current)
+                current = {"timestamp": None, "sender": _clean_sender(p.group("sender")),
+                           "message": p.group("text").strip(), "platform": "generic"}
+            elif current is not None:
+                current["message"] += "\n" + stripped
+        if current:
+            messages.append(current)
+
+        has_timestamps = bool(messages) and timestamps_found >= 0.8 * len(messages)
+        if not has_timestamps:
+            # No usable timestamps: keep the order, space messages one minute apart
+            base = datetime.utcnow().replace(microsecond=0) - timedelta(minutes=len(messages))
+            for i, msg in enumerate(messages):
+                msg["timestamp"] = base + timedelta(minutes=i)
         else:
-            # Try generic parser as fallback
-            messages = ChatParser.parse_generic(content)
-        
-        return messages, format_type
+            last = None
+            for msg in messages:
+                if msg["timestamp"] is None:
+                    msg["timestamp"] = last or datetime.utcnow().replace(microsecond=0)
+                last = msg["timestamp"]
+        return ChatParser._finalise(messages), has_timestamps
+
+    # ── Common ───────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _finalise(messages: List[Dict]) -> List[Dict]:
+        out = []
+        for msg in messages:
+            sender = _clean_sender(msg.get("sender") or "")
+            if not sender:
+                continue
+            kind, text = _classify(msg.get("message") or "")
+            out.append({**msg, "sender": sender, "message": text, "kind": kind})
+        return out
+
+    @staticmethod
+    def parse_with_meta(content: str, format_type: Optional[str] = None, date_order: Optional[str] = None) -> Dict:
+        """
+        Parse an export. Returns {messages, format, date_order, has_timestamps}.
+        `date_order` lets later parts of a chunked upload reuse part 0's DD/MM decision.
+        """
+        content = content or ""
+        detected = ChatParser.detect_format(content)
+        fmt = (format_type or "").lower() or detected
+        if fmt in ("auto", "unknown", "imessage", "generic", "other"):
+            fmt = detected
+        has_timestamps = True
+
+        if fmt == "telegram" and ChatParser._looks_like_json(content):
+            try:
+                messages = ChatParser.parse_telegram_json(content)
+            except (ValueError, TypeError) as e:
+                logger.warning(f"Telegram JSON could not be parsed: {e}")
+                messages = []
+        elif fmt == "whatsapp" or (fmt == "telegram" and detected == "whatsapp"):
+            messages, date_order = ChatParser.parse_whatsapp(content, date_order, platform=fmt)
+        elif fmt == "telegram":
+            messages, date_order = ChatParser.parse_telegram_text(content, date_order)
+            if not messages:  # e.g. "31.12.2023 22:30 - Name: text"
+                messages, date_order = ChatParser.parse_whatsapp(content, date_order, platform="telegram")
+        elif fmt == "discord":
+            messages, date_order = ChatParser.parse_discord(content, date_order)
+        else:
+            messages, has_timestamps = ChatParser.parse_generic(content)
+            fmt = "generic"
+
+        if not messages and fmt != detected and detected != "unknown":
+            # The user picked the wrong format: fall back to what the content looks like
+            return ChatParser.parse_with_meta(content, detected, date_order)
+
+        return {"messages": messages, "format": fmt, "date_order": date_order, "has_timestamps": has_timestamps}
+
+    @staticmethod
+    def parse(content: str, format_type: Optional[str] = None) -> Tuple[List[Dict], str]:
+        """Backward compatible: (messages, detected_format)."""
+        result = ChatParser.parse_with_meta(content, format_type)
+        return result["messages"], result["format"]
 
 
 # Singleton instance

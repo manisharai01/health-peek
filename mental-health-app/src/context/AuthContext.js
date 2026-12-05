@@ -1,56 +1,100 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { authService } from '../services';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { Alert } from 'react-native';
+import { authService, setUnauthorizedHandler } from '../services';
 
 const AuthContext = createContext(null);
+
+// Fields the app relies on; /auth/me is the source of truth for them.
+const pickUser = (u) => (u ? {
+  id: u.id,
+  email: u.email,
+  full_name: u.full_name ?? null,
+  name: u.full_name ?? u.name ?? null,
+  profile_image: u.profile_image ?? null,
+  is_admin: !!u.is_admin,
+  created_at: u.created_at,
+} : null);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [token, setToken] = useState(null);
   const [loading, setLoading] = useState(true);
+  const mounted = useRef(true);
 
-  const initializeAuth = useCallback(async () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  // Session expiry anywhere in the app (any 401 except login/register) logs the user out once.
+  useEffect(() => {
+    setUnauthorizedHandler(async () => {
+      if (!mounted.current) return;
+      setUser(null);
+      setToken(null);
+      Alert.alert('Session expired', 'Your session expired. Please sign in again.');
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  const refreshUser = useCallback(async () => {
     try {
-      const savedToken = await authService.getToken();
-      const savedUser = await authService.getUser();
-      if (savedToken && savedUser) {
-        setToken(savedToken);
-        setUser(savedUser);
-      }
-    } catch (error) {
-      console.warn('Auth initialization error:', error);
-      await authService.clearAuth();
-    } finally {
-      setLoading(false);
+      const fresh = await authService.getCurrentUser();
+      if (!mounted.current || !fresh) return null;
+      const merged = pickUser(fresh);
+      setUser(merged);
+      await authService.saveUser(merged);
+      return merged;
+    } catch {
+      // Network problems keep the cached user; a 401 is handled by the unauthorized handler.
+      return null;
     }
   }, []);
 
   useEffect(() => {
-    initializeAuth();
-  }, [initializeAuth]);
+    (async () => {
+      try {
+        const savedToken = await authService.getToken();
+        const savedUser = await authService.getUser();
+        if (savedToken) {
+          setToken(savedToken);
+          setUser(pickUser(savedUser) || { email: '' });
+          // Refresh profile (image, admin flag) in the background without blocking startup.
+          refreshUser();
+        }
+      } catch (error) {
+        await authService.clearAuth().catch(() => {});
+      } finally {
+        if (mounted.current) setLoading(false);
+      }
+    })();
+  }, [refreshUser]);
 
-  const login = async (email, password) => {
+  const login = useCallback(async (email, password) => {
     const data = await authService.login(email, password);
     setToken(data.access_token);
-    setUser(data.user);
+    setUser(pickUser(data.user));
     return data;
-  };
+  }, []);
 
-  const register = async (email, password, name) => {
+  const register = useCallback(async (email, password, name) => {
     const data = await authService.register(email, password, name);
     setToken(data.access_token);
-    setUser(data.user);
+    setUser(pickUser(data.user));
     return data;
-  };
+  }, []);
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
     await authService.logout();
     setUser(null);
     setToken(null);
-  };
+  }, []);
 
-  const updateUser = (updatedUser) => {
-    setUser(updatedUser);
-  };
+  const updateUser = useCallback((updatedUser) => {
+    const next = pickUser(updatedUser);
+    setUser(next);
+    authService.saveUser(next);
+  }, []);
 
   const value = {
     user,
@@ -61,6 +105,7 @@ export function AuthProvider({ children }) {
     register,
     logout,
     updateUser,
+    refreshUser,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

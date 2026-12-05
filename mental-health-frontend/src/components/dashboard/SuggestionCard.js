@@ -1,55 +1,51 @@
 import React from 'react';
 import './SuggestionCard.css';
 
+const safeExternalUrl = (url) => (typeof url === 'string' && /^https?:\/\//i.test(url.trim()) ? url.trim() : null);
+
 const SuggestionCard = ({ suggestion, onLearnMore }) => {
+  if (!suggestion) return null;
+  const externalUrl = safeExternalUrl(suggestion.external_url);
+  const canOpenBlog = !!(suggestion.blog_id && onLearnMore);
+  const priority = String(suggestion.priority || 'low').toLowerCase();
+
   const handleLearnMoreClick = () => {
-    console.log('Learn More clicked! Suggestion:', suggestion);
-    console.log('Blog ID:', suggestion.blog_id);
-    console.log('External URL:', suggestion.external_url);
-    
-    if (suggestion.blog_id && onLearnMore) {
-      // Internal blog article
+    if (canOpenBlog) {
       onLearnMore(suggestion.blog_id);
-    } else if (suggestion.external_url) {
-      // External link - open in new tab
-      window.open(suggestion.external_url, '_blank', 'noopener,noreferrer');
-    } else {
-      console.warn('No blog_id or external_url found');
+    } else if (externalUrl) {
+      window.open(externalUrl, '_blank', 'noopener,noreferrer');
     }
   };
 
-  const hasLink = suggestion.blog_id || suggestion.external_url;
-
   return (
-    <div className={`suggestion-card ${suggestion.category}`}>
+    <div className={`suggestion-card ${suggestion.category || ''}`}>
       <div className="suggestion-header">
         <h3>{suggestion.title}</h3>
-        <span className={`priority-badge ${suggestion.priority}`}>
-          {suggestion.priority === 'critical' && '⚠️ '}
-          {suggestion.priority}
+        <span className={`priority-badge ${priority}`}>
+          {priority === 'critical' && '⚠️ '}
+          {priority}
         </span>
       </div>
       <p>{suggestion.description}</p>
-      {hasLink && (
-        <button 
+      {(canOpenBlog || externalUrl) && (
+        <button
+          type="button"
           className="learn-more-btn"
           onClick={handleLearnMoreClick}
-          title={suggestion.blog_id ? "Read full article" : "Learn more online"}
+          title={canOpenBlog ? 'Read full article' : 'Opens in a new tab'}
         >
-          {suggestion.blog_id ? 'Read Article →' : 'Learn More →'}
+          {canOpenBlog ? 'Read Article →' : 'Learn More ↗'}
         </button>
       )}
     </div>
   );
 };
 
-export const NoSuggestionsCard = () => {
-  return (
-    <div className="no-suggestions">
-      <h3>Start Your Mental Health Journey</h3>
-      <p>Analyze some messages to receive personalized suggestions based on your emotional patterns.</p>
-    </div>
-  );
-};
+export const NoSuggestionsCard = () => (
+  <div className="no-suggestions">
+    <h3>Start Your Mental Health Journey</h3>
+    <p>Analyze some messages to receive personalized suggestions based on your emotional patterns.</p>
+  </div>
+);
 
 export default SuggestionCard;

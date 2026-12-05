@@ -1,4 +1,5 @@
 import api from './api';
+import { CONFIG } from '../config';
 
 const blogService = {
   async getAllBlogs() {
@@ -30,17 +31,18 @@ const blogService = {
   },
 
   async createAdminBlog(formData) {
-    return api.post('/blogs/admin-posts', formData);
+    return api.post('/blogs/admin-posts', formData, { timeout: CONFIG.UPLOAD_TIMEOUT });
   },
 
   async updateAdminBlog(id, formData) {
-    return api.put(`/blogs/admin-posts/${id}`, formData);
+    return api.put(`/blogs/admin-posts/${id}`, formData, { timeout: CONFIG.UPLOAD_TIMEOUT });
   },
 
   async deleteAdminBlog(id) {
     return api.delete(`/blogs/admin-posts/${id}`);
   },
 
+  /** Requires sign-in; one like per user, so repeating it is harmless. → { likes, liked } */
   async likeBlog(id) {
     return api.post(`/blogs/admin-posts/${id}/like`);
   },

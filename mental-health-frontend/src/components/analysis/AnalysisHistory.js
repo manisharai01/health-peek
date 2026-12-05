@@ -1,330 +1,255 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAnalysis } from '../../context/AnalysisContext';
-import { ErrorMessage } from '../common';
+import { analysisService } from '../../services';
+import { ErrorAlert, ConfirmDialog } from '../common';
 import '../common/SkeletonLoader.css';
 import './AnalysisHistory.css';
 
+const pad = (n) => String(n).padStart(2, '0');
+// Today's date in the user's own time zone (not UTC), as YYYY-MM-DD
+const localToday = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+// "YYYY-MM-DD" → readable local date without the UTC shift of new Date("YYYY-MM-DD")
+const formatDay = (ymd) => {
+  const [y, m, d] = String(ymd || '').split('-').map(Number);
+  if (!y || !m || !d) return ymd;
+  return new Date(y, m - 1, d).toLocaleDateString();
+};
+
+const formatTimestamp = (timestamp) => {
+  if (!timestamp) return 'Unknown time';
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return 'Unknown time';
+  return `${date.toLocaleDateString()} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+};
+
+const SENTIMENT_ICONS = { positive: '😊', negative: '😞', neutral: '😐' };
+const SENTIMENT_COLORS = { positive: '#16a34a', negative: '#dc2626', neutral: '#6b7280' };
+
+const topEmotions = (emotions) => {
+  if (!emotions || typeof emotions !== 'object') return [];
+  return Object.entries(emotions)
+    .filter(([name, value]) => name !== 'neutral' && typeof value === 'number' && value >= 0.05)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3);
+};
+
+const capitalize = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
+
 const AnalysisHistory = ({ maxItems = 4, showTitle = true }) => {
-  const { analysisHistory, isLoading, error, refreshHistory } = useAnalysis();
+  const { analysisHistory, isLoading, error, refreshHistory, setError } = useAnalysis();
   const [localError, setLocalError] = useState(null);
+  const [notice, setNotice] = useState(null);
   const [showAllItems, setShowAllItems] = useState(false);
-  const [refreshKey, setRefreshKey] = useState(0);
-  const [isMigrating, setIsMigrating] = useState(false);
-  const [migrationMessage, setMigrationMessage] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState(null);
+  const [showDayDelete, setShowDayDelete] = useState(false);
+  const [deleteDay, setDeleteDay] = useState(localToday);
+  const [confirmDayDelete, setConfirmDayDelete] = useState(false);
   const [isDeletingByDate, setIsDeletingByDate] = useState(false);
 
-  const handleDelete = async (analysisId) => {
-    if (!window.confirm('⚠️ Delete this analysis? This action cannot be undone.')) {
-      return;
-    }
+  // Fetch fresh history each time the list is shown
+  useEffect(() => {
+    refreshHistory();
+  }, [refreshHistory]);
 
+  const handleDelete = async () => {
+    const analysisId = pendingDeleteId;
+    setPendingDeleteId(null);
+    if (!analysisId) return;
     setDeletingId(analysisId);
-    
+    setLocalError(null);
     try {
-      const { analysisService } = await import('../../services');
       await analysisService.deleteAnalysis(analysisId);
-      
-      // Refresh the history after deletion
+      setNotice('Analysis deleted.');
       await refreshHistory();
     } catch (err) {
-      setLocalError(err.message || 'Failed to delete analysis');
+      setLocalError(err?.message || 'Could not delete that analysis.');
     } finally {
       setDeletingId(null);
     }
   };
 
-  const handleDeleteByDate = async (date) => {
-    const dateStr = date || new Date().toISOString().split('T')[0];
-    const confirmMsg = `⚠️ Delete ALL single message analyses for ${dateStr}?\n\nThis will delete all individual message analyses from this date (excluding bulk imports).\n\nThis action cannot be undone!`;
-    
-    if (!window.confirm(confirmMsg)) {
+  const handleDeleteByDate = async () => {
+    setConfirmDayDelete(false);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(deleteDay)) {
+      setLocalError('Please pick a valid date.');
       return;
     }
-
     setIsDeletingByDate(true);
     setLocalError(null);
-    
     try {
-      const { analysisService } = await import('../../services');
-      const result = await analysisService.deleteAnalysesByDate(dateStr);
-      
-      // Show success message
-      setMigrationMessage(`✅ Deleted ${result.deleted_count} analyses from ${dateStr}`);
-      setTimeout(() => setMigrationMessage(null), 5000);
-      
-      // Refresh the history after deletion
+      const result = await analysisService.deleteAnalysesByDate(deleteDay);
+      const count = typeof result?.deleted_count === 'number' ? result.deleted_count : 0;
+      setNotice(
+        count > 0
+          ? `Deleted ${count} ${count === 1 ? 'analysis' : 'analyses'} from ${formatDay(deleteDay)}.`
+          : `There were no analyses on ${formatDay(deleteDay)}.`
+      );
+      setShowDayDelete(false);
       await refreshHistory();
     } catch (err) {
-      setLocalError(err.message || 'Failed to delete analyses by date');
+      setLocalError(err?.message || 'Could not delete analyses for that day.');
     } finally {
       setIsDeletingByDate(false);
     }
   };
 
-  // Only attempt an automatic refresh once per mount when history is empty.
-  // Avoid re-triggering refresh when `isLoading` flips (prevents an infinite loop
-  // when the backend returns an empty array and `analysisHistory.length` stays 0).
-  const attemptedRefreshRef = useRef(false);
-  useEffect(() => {
-    if (!attemptedRefreshRef.current && Array.isArray(analysisHistory) && analysisHistory.length === 0) {
-      attemptedRefreshRef.current = true;
-      // don't block render; handle errors locally
-      refreshHistory().catch(err => {
-        setLocalError(err.message || String(err));
-      });
-    }
-    // Intentionally run only on mount or when analysisHistory reference changes.
-    // We don't include `isLoading` here to avoid refresh loops.
-  }, [analysisHistory, refreshHistory]);
-
-  const formatTimestamp = (timestamp) => {
-    if (!timestamp) return 'Unknown';
-    try {
-      const date = new Date(timestamp);
-      return date.toLocaleDateString() + ' ' + date.toLocaleTimeString([], { 
-        hour: '2-digit', 
-        minute: '2-digit' 
-      });
-    } catch (error) {
-      return 'Invalid date';
-    }
-  };
-
-  const truncateMessage = (message) => {
-    if (!message) return 'No message';
-    return message;
-  };
-
-  const getSentimentIcon = (sentiment) => {
-    switch (sentiment?.toLowerCase()) {
-      case 'positive':
-        return '😊';
-      case 'negative':
-        return '😞';
-      case 'neutral':
-        return '😐';
-      default:
-        return '❓';
-    }
-  };
-
-  const getSentimentColor = (sentiment) => {
-    switch (sentiment?.toLowerCase()) {
-      case 'positive':
-        return '#22c55e';
-      case 'negative':
-        return '#ef4444';
-      case 'neutral':
-        return '#6b7280';
-      default:
-        return '#9ca3af';
-    }
-  };
-
-  // Render a stable container to avoid layout shifts when switching tabs.
-  // Show a skeleton while loading, an empty state when there's no history,
-  // or the real list when data is available. Errors are shown inline.
-
-  const renderSkeleton = () => (
-    <div className="history-list">
-      {[1, 2, 3].map((i) => (
-        <div key={i} className="history-item skeleton-card" style={{minHeight: '88px'}}>
-          <div className="skeleton skeleton-text short" style={{height: '14px'}}></div>
-          <div className="skeleton skeleton-text" style={{height: '12px', marginTop: '10px'}}></div>
-        </div>
-      ))}
-    </div>
-  );
-
-  const renderEmpty = () => (
-    <div className="empty-history">
-      <p>No analysis history yet. Start analyzing messages to see your insights!</p>
-      
-      {/* Migration button for fixing old bulk imports */}
-      <button
-        onClick={handleMigrateBulkImports}
-        disabled={isMigrating}
-        style={{
-          marginTop: '1rem',
-          padding: '0.5rem 1rem',
-          backgroundColor: '#3b82f6',
-          color: 'white',
-          border: 'none',
-          borderRadius: '6px',
-          cursor: isMigrating ? 'not-allowed' : 'pointer',
-          fontSize: '0.875rem',
-          opacity: isMigrating ? 0.6 : 1
-        }}
-      >
-        {isMigrating ? '🔄 Migrating...' : '🔧 Fix Bulk Import Display'}
-      </button>
-      
-      {migrationMessage && (
-        <div style={{
-          marginTop: '0.5rem',
-          padding: '0.5rem',
-          borderRadius: '4px',
-          backgroundColor: migrationMessage.type === 'success' ? '#d4edda' : '#f8d7da',
-          color: migrationMessage.type === 'success' ? '#155724' : '#721c24',
-          fontSize: '0.875rem'
-        }}>
-          {migrationMessage.text}
-        </div>
-      )}
-    </div>
-  );
-
-  const handleMigrateBulkImports = async () => {
-    setIsMigrating(true);
-    setMigrationMessage(null);
-    
-    try {
-      const { analysisService } = await import('../../services');
-      const result = await analysisService.migrateBulkImports();
-      setMigrationMessage({
-        type: 'success',
-        text: `✅ Fixed ${result.updated_count} bulk import messages. Refresh to see clean history!`
-      });
-      
-      // Refresh history after migration
-      setTimeout(() => {
-        refreshHistory();
-      }, 1000);
-    } catch (err) {
-      setMigrationMessage({
-        type: 'error',
-        text: err.message || 'Failed to migrate bulk imports'
-      });
-    } finally {
-      setIsMigrating(false);
-    }
-  };
-
-  const hasHistory = Array.isArray(analysisHistory) && analysisHistory.length > 0;
-
-  const displayHistory = showAllItems ? analysisHistory : (analysisHistory || []).slice(0, maxItems);
+  const list = Array.isArray(analysisHistory) ? analysisHistory : [];
+  const hasHistory = list.length > 0;
+  const displayHistory = showAllItems ? list : list.slice(0, maxItems);
+  const shownError = localError || error;
 
   return (
     <div className="analysis-history">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div className="history-title-row">
         {showTitle && <h3>Recent Analysis</h3>}
-        
-        {/* Migration button (always visible if bulk imports might exist) */}
         {hasHistory && (
           <button
-            onClick={handleMigrateBulkImports}
-            disabled={isMigrating}
-            style={{
-              padding: '0.4rem 0.8rem',
-              backgroundColor: '#3b82f6',
-              color: 'white',
-              border: 'none',
-              borderRadius: '6px',
-              cursor: isMigrating ? 'not-allowed' : 'pointer',
-              fontSize: '0.75rem',
-              opacity: isMigrating ? 0.6 : 1
-            }}
-            title="Fix bulk imports showing in single message history"
+            type="button"
+            className="history-day-toggle"
+            onClick={() => setShowDayDelete((v) => !v)}
+            disabled={isDeletingByDate}
           >
-            {isMigrating ? '🔄' : '🔧 Fix Display'}
+            🗓️ {showDayDelete ? 'Cancel' : 'Delete a day'}
           </button>
         )}
       </div>
-      
-      {migrationMessage && (
-        <div style={{
-          marginTop: '0.5rem',
-          marginBottom: '0.5rem',
-          padding: '0.5rem',
-          borderRadius: '4px',
-          backgroundColor: '#d4edda',
-          color: '#155724',
-          fontSize: '0.875rem'
-        }}>
-          {migrationMessage}
+
+      {showDayDelete && (
+        <div className="history-day-delete">
+          <label htmlFor="history-delete-day">Delete every single-message analysis from</label>
+          <input
+            id="history-delete-day"
+            type="date"
+            value={deleteDay}
+            max={localToday()}
+            onChange={(e) => setDeleteDay(e.target.value)}
+            disabled={isDeletingByDate}
+          />
+          <button
+            type="button"
+            className="history-day-delete-btn"
+            onClick={() => setConfirmDayDelete(true)}
+            disabled={isDeletingByDate || !deleteDay}
+          >
+            {isDeletingByDate ? 'Deleting…' : 'Delete'}
+          </button>
         </div>
       )}
 
-      {/* Error state */}
-      {(error || localError) && (
-        <ErrorMessage
-          message="Failed to load analysis history"
-          details={error || localError}
-          onClose={() => setLocalError(null)}
+      {shownError && (
+        <ErrorAlert
+          error={shownError}
+          onClose={() => {
+            setLocalError(null);
+            setError(null);
+          }}
         />
       )}
+      {notice && <ErrorAlert type="success" error={notice} onClose={() => setNotice(null)} />}
 
-      {/* Loading skeleton */}
-      {isLoading && renderSkeleton()}
-
-      {/* Empty state when not loading and no history */}
-      {!isLoading && !hasHistory && renderEmpty()}
-
-      {/* Actual history list */}
-      {!isLoading && hasHistory && (
+      {isLoading && !hasHistory && (
         <div className="history-list">
-          {displayHistory.map((entry, index) => (
-            <div key={entry.analysis_id || entry.id || index} className="history-item">
-              <div className="history-header">
-                <span className="sentiment-icon">
-                  {getSentimentIcon(entry.sentiment)}
-                </span>
-                <span 
-                  className="sentiment-badge"
-                  style={{ backgroundColor: getSentimentColor(entry.sentiment) }}
-                >
-                  {entry.sentiment ? 
-                    entry.sentiment.charAt(0).toUpperCase() + entry.sentiment.slice(1) : 
-                    'Unknown'
-                  }
-                </span>
-                {entry.confidence && (
-                  <span className="confidence-score">
-                    {(entry.confidence * 100).toFixed(1)}%
-                  </span>
-                )}
-                <button
-                  className="history-delete-btn"
-                  title="Delete this analysis"
-                  onClick={() => handleDelete(entry.analysis_id)}
-                  disabled={deletingId === entry.analysis_id}
-                >
-                  {deletingId === entry.analysis_id ? '⌛' : '🗑️'}
-                </button>
-              </div>
-              
-              <div className="history-message">
-                {truncateMessage(entry.message)}
-              </div>
-              
-              <div className="history-meta">
-                <span className="timestamp">
-                  {formatTimestamp(entry.created_at || entry.timestamp)}
-                </span>
-                {entry.emotions && Object.keys(entry.emotions).length > 0 && (
-                  <span className="emotions-count">
-                    {Object.keys(entry.emotions).length} emotions detected
-                  </span>
-                )}
-              </div>
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="history-item skeleton-card" style={{ minHeight: '88px' }}>
+              <div className="skeleton skeleton-text short" style={{ height: '14px' }}></div>
+              <div className="skeleton skeleton-text" style={{ height: '12px', marginTop: '10px' }}></div>
             </div>
           ))}
         </div>
       )}
 
-      {/* Footer only when we have history */}
-      {!isLoading && hasHistory && analysisHistory.length > maxItems && (
-        <div className="history-footer">
-          <button 
-            className="show-more-button"
-            onClick={() => setShowAllItems(!showAllItems)}
-          >
-            {showAllItems ? 'Show Less' : 'Show More'}
-          </button>
-          <small>Showing {displayHistory.length} of {analysisHistory.length} analyses</small>
+      {!isLoading && !hasHistory && !shownError && (
+        <div className="empty-history">
+          <p>No analyses yet. Share how you&apos;re feeling above to see your insights here.</p>
         </div>
       )}
+
+      {hasHistory && (
+        <div className="history-list">
+          {displayHistory.map((entry, index) => {
+            const id = entry.analysis_id || entry.id;
+            const sentiment = String(entry.sentiment || '').toLowerCase();
+            const emotions = topEmotions(entry.emotions);
+            const riskLevel = entry.risk?.level;
+            return (
+              <div key={id || index} className="history-item">
+                <div className="history-header">
+                  <span className="sentiment-icon" aria-hidden="true">{SENTIMENT_ICONS[sentiment] || '❓'}</span>
+                  <span className="sentiment-badge" style={{ backgroundColor: SENTIMENT_COLORS[sentiment] || '#9ca3af' }}>
+                    {capitalize(sentiment) || 'Unknown'}
+                  </span>
+                  {typeof entry.confidence === 'number' && (
+                    <span className="confidence-score">{Math.round(entry.confidence * 100)}% confident</span>
+                  )}
+                  {entry.source === 'voice' && <span className="source-badge" title="Analyzed from a voice recording">🎤 Voice</span>}
+                  {(riskLevel === 'moderate' || riskLevel === 'high') && (
+                    <span className="risk-chip" title="Support resources were suggested for this entry">💜 Support suggested</span>
+                  )}
+                  {id && (
+                    <button
+                      type="button"
+                      className="history-delete-btn"
+                      title="Delete this analysis"
+                      aria-label="Delete this analysis"
+                      onClick={() => setPendingDeleteId(id)}
+                      disabled={deletingId === id}
+                    >
+                      {deletingId === id ? '⌛' : '🗑️'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="history-message">{entry.message || 'No message text'}</div>
+
+                <div className="history-meta">
+                  <span className="timestamp">{formatTimestamp(entry.created_at || entry.timestamp)}</span>
+                  {emotions.length > 0 && (
+                    <span className="history-emotions">
+                      {emotions.map(([name, value]) => (
+                        <span key={name} className="history-emotion">
+                          {capitalize(name)} {Math.round(value * 100)}%
+                        </span>
+                      ))}
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {hasHistory && list.length > maxItems && (
+        <div className="history-footer">
+          <button type="button" className="show-more-button" onClick={() => setShowAllItems((v) => !v)}>
+            {showAllItems ? 'Show less' : 'Show more'}
+          </button>
+          <small>Showing {displayHistory.length} of {list.length} analyses</small>
+        </div>
+      )}
+
+      <ConfirmDialog
+        isOpen={!!pendingDeleteId}
+        title="Delete this analysis?"
+        message="It will be removed from your history and dashboard. This cannot be undone."
+        confirmText="Delete"
+        type="danger"
+        onConfirm={handleDelete}
+        onCancel={() => setPendingDeleteId(null)}
+      />
+      <ConfirmDialog
+        isOpen={confirmDayDelete}
+        title={`Delete all analyses from ${formatDay(deleteDay)}?`}
+        message="Every single-message and voice analysis from that day (in your time zone) will be deleted. Imported chats are not affected. This cannot be undone."
+        confirmText="Delete day"
+        type="danger"
+        onConfirm={handleDeleteByDate}
+        onCancel={() => setConfirmDayDelete(false)}
+      />
     </div>
   );
 };

@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { blogService } from '../../services';
 import './BlogPage.css';
 
+const MAX_COVER_BYTES = 2 * 1024 * 1024;
+
 const AdminBlogForm = ({ blog, onClose, onSuccess }) => {
   const [title, setTitle] = useState(blog?.title || '');
   const [description, setDescription] = useState(blog?.description || '');
@@ -16,12 +18,21 @@ const AdminBlogForm = ({ blog, onClose, onSuccess }) => {
 
   const handleImageChange = (e) => {
     const file = e.target.files[0];
-    if (file) {
-      setCoverImage(file);
-      const reader = new FileReader();
-      reader.onload = (ev) => setCoverPreview(ev.target.result);
-      reader.readAsDataURL(file);
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('Please choose an image file for the cover.');
+      return;
     }
+    if (file.size > MAX_COVER_BYTES) {
+      setError('The cover image must be smaller than 2 MB.');
+      return;
+    }
+    setError(null);
+    setCoverImage(file);
+    const reader = new FileReader();
+    reader.onload = (ev) => setCoverPreview(ev.target.result);
+    reader.readAsDataURL(file);
   };
 
   const handleSubmit = async (e) => {
@@ -76,14 +87,14 @@ const AdminBlogForm = ({ blog, onClose, onSuccess }) => {
   return (
     <div className="admin-blog-form">
       <div className="admin-form-header">
-        <button className="article-back-btn" onClick={onClose}>
+        <button type="button" className="article-back-btn" onClick={onClose}>
           ← Back
         </button>
         <h2>{isEditing ? 'Edit Article' : 'Publish New Article'}</h2>
       </div>
 
       <form onSubmit={handleSubmit} className="admin-form-body">
-        {error && <div className="admin-form-error">{error}</div>}
+        {error && <div className="admin-form-error" role="alert">{error}</div>}
 
         {/* Cover Image */}
         <div className="form-group">

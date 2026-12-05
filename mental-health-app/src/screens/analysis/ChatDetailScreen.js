@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -8,66 +8,115 @@ import {
   TouchableOpacity,
 } from 'react-native';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
-import { analysisService } from '../../services';
+import { analysisService, isUnauthorizedError } from '../../services';
+import {
+  SentimentBadge,
+  SupportResourcesCard,
+  DEFAULT_SUPPORT_RESOURCES,
+  getHealthConfig,
+  languageName,
+} from '../../components/AnalysisComponents';
+import { formatDuration, formatNumber, capitalize } from '../../utils/format';
+import { chatFormatLabel } from '../../utils/chatImport';
 import { FONTS, SPACING, RADIUS, SHADOWS } from '../../theme';
 import { useTheme } from '../../context/ThemeContext';
 
-export default function ChatDetailScreen({ route }) {
+const pct = (value) => `${Math.max(0, Math.min(100, Math.round((Number(value) || 0) * 100)))}%`;
+const isNonEmptyObject = (value) => !!value && typeof value === 'object' && Object.keys(value).length > 0;
+const toFlag = (item) => (typeof item === 'string' ? { description: item } : item || {});
+
+function SectionCard({ styles, COLORS, icon, title, titleColor, accent, children }) {
+  return (
+    <View style={[styles.card, accent && styles.cardAccent, accent && { borderLeftColor: accent }]}>
+      <View style={styles.cardTitleRow}>
+        <MaterialIcons name={icon} size={18} color={titleColor || COLORS.text} />
+        <Text style={[styles.cardTitleText, titleColor && { color: titleColor }]}>{title}</Text>
+      </View>
+      {children}
+    </View>
+  );
+}
+
+function StatBox({ styles, label, value, small }) {
+  return (
+    <View style={styles.statBox}>
+      <Text style={[styles.statValue, small && styles.statValueSm]} numberOfLines={1} adjustsFontSizeToFit>
+        {value}
+      </Text>
+      <Text style={styles.statLabel}>{label}</Text>
+    </View>
+  );
+}
+
+function MetricRow({ styles, label, value }) {
+  return (
+    <View style={styles.metricRow}>
+      <Text style={styles.metricLabel}>{label}</Text>
+      <Text style={styles.metricValue}>{value}</Text>
+    </View>
+  );
+}
+
+function BarRow({ styles, label, ratio, value, color, labelWidth }) {
+  return (
+    <View style={styles.barRow}>
+      <Text style={[styles.barLabel, labelWidth && { width: labelWidth }]} numberOfLines={1}>{label}</Text>
+      <View style={styles.barTrack}>
+        <View style={[styles.barFill, { width: pct(ratio), backgroundColor: color }]} />
+      </View>
+      <Text style={styles.barPct}>{value}</Text>
+    </View>
+  );
+}
+
+function FlagRow({ styles, COLORS, flag, warning }) {
+  const color = warning ? COLORS.warning : COLORS.error;
+  const title = [flag.type ? capitalize(String(flag.type).replace(/_/g, ' ')) : null, flag.severity]
+    .filter(Boolean)
+    .join(' · ');
+  return (
+    <View style={styles.warningRow}>
+      <MaterialIcons name={warning ? 'error-outline' : 'warning'} size={16} color={color} style={styles.warningIcon} />
+      <View style={styles.flex1}>
+        {!!title && <Text style={[styles.warningType, { color }]}>{title}</Text>}
+        {!!flag.description && <Text style={styles.warningText}>{flag.description}</Text>}
+        {!!flag.suggestion && <Text style={styles.warningSuggestion}>Tip: {flag.suggestion}</Text>}
+      </View>
+    </View>
+  );
+}
+
+export default function ChatDetailScreen({ route, navigation }) {
   const { colors: COLORS } = useTheme();
   const styles = React.useMemo(() => makeStyles(COLORS), [COLORS]);
-  const HEALTH_CONFIG = React.useMemo(() => ({
-    healthy:    { color: COLORS.success, icon: 'check-circle',  label: 'Healthy',    bg: COLORS.success + '1F' },
-    moderate:   { color: COLORS.warning, icon: 'error-outline', label: 'Moderate',   bg: COLORS.warning + '1F' },
-    concerning: { color: COLORS.error,   icon: 'warning',       label: 'Concerning', bg: COLORS.error + '1F' },
-  }), [COLORS]);
+  const HEALTH = React.useMemo(() => getHealthConfig(COLORS), [COLORS]);
+  const chatId = route?.params?.chatId;
 
-  function SectionCard({ icon, title, titleColor, accent, children }) {
-    return (
-      <View style={[styles.card, accent ? { borderLeftWidth: 3, borderLeftColor: accent } : null]}>
-        <View style={styles.cardTitleRow}>
-          <MaterialIcons name={icon} size={18} color={titleColor || COLORS.text} />
-          <Text style={[styles.cardTitleText, titleColor ? { color: titleColor } : null]}>{title}</Text>
-        </View>
-        {children}
-      </View>
-    );
-  }
-  function StatBox({ label, value, small }) {
-    return (
-      <View style={styles.statBox}>
-        <Text style={[styles.statValue, small && styles.statValueSm]} numberOfLines={1} adjustsFontSizeToFit>
-          {value}
-        </Text>
-        <Text style={styles.statLabel}>{label}</Text>
-      </View>
-    );
-  }
-  function MetricRow({ label, value }) {
-    return (
-      <View style={styles.metricRow}>
-        <Text style={styles.metricLabel}>{label}</Text>
-        <Text style={styles.metricValue}>{value}</Text>
-      </View>
-    );
-  }
-
-  const { chatId } = route.params;
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState(null);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const result = await analysisService.getChatAnalysisById(chatId);
-        setData(result);
-      } catch {
-        setError(true);
-      } finally {
-        setLoading(false);
-      }
-    })();
+  const load = useCallback(async () => {
+    if (!chatId) {
+      setError('This chat analysis could not be found.');
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      setData(await analysisService.getChatAnalysisById(chatId));
+    } catch (err) {
+      if (isUnauthorizedError(err)) return;
+      setError(err?.status === 404
+        ? 'This chat analysis was deleted or no longer exists.'
+        : err?.message || 'Failed to load the chat analysis.');
+    } finally {
+      setLoading(false);
+    }
   }, [chatId]);
+
+  useEffect(() => { load(); }, [load]);
 
   if (loading) {
     return (
@@ -81,126 +130,179 @@ export default function ChatDetailScreen({ route }) {
     return (
       <View style={styles.center}>
         <MaterialIcons name="error-outline" size={48} color={COLORS.error} />
-        <Text style={styles.errorText}>Failed to load chat analysis</Text>
+        <Text style={styles.errorText}>{error || 'Failed to load the chat analysis.'}</Text>
+        <View style={styles.errorActions}>
+          <TouchableOpacity style={styles.retryBtn} onPress={load}>
+            <Text style={styles.retryBtnText}>Try again</Text>
+          </TouchableOpacity>
+          {navigation?.canGoBack?.() && (
+            <TouchableOpacity style={styles.retryBtnGhost} onPress={() => navigation.goBack()}>
+              <Text style={styles.retryBtnGhostText}>Go back</Text>
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
     );
   }
 
   const a = data.analysis || data;
-  const health = a?.red_flags?.overall_health;
-  const healthConf = health ? (HEALTH_CONFIG[health] || null) : null;
-  const totalMsgs = data.total_messages || a?.basic_stats?.total_messages || 0;
+  const summary = a.summary || {};
+  const redFlags = a.red_flags || {};
+  const health = summary.overall_health || redFlags.overall_health;
+  const healthConf = HEALTH[health] || null;
+  const score = typeof summary.health_score === 'number' ? Math.round(summary.health_score) : null;
+  const totalMsgs = data.total_messages || a.total_messages_analyzed || a.basic_stats?.total_messages || 0;
   const importDate = data.created_at ? new Date(data.created_at).toLocaleString() : null;
-
-  const formatDuration = (minutes) => {
-    if (!minutes && minutes !== 0) return 'N/A';
-    if (minutes < 60) return `${Math.round(minutes)} min`;
-    if (minutes < 1440) return `${(minutes / 60).toFixed(1)} hrs`;
-    return `${(minutes / 1440).toFixed(1)} days`;
-  };
+  const participants = isNonEmptyObject(a.participants) ? a.participants : null;
+  const insights = Array.isArray(summary.insights) ? summary.insights.filter(Boolean) : [];
+  const flags = (Array.isArray(redFlags.red_flags) ? redFlags.red_flags : []).map(toFlag);
+  const warnings = (Array.isArray(redFlags.warnings) ? redFlags.warnings : []).map(toFlag);
+  const crisisCount = Number(summary.crisis_messages) || 0;
+  const hours = Array.isArray(a.messaging_patterns?.most_active_hours) ? a.messaging_patterns.most_active_hours : [];
+  const days = isNonEmptyObject(a.messaging_patterns?.day_of_week_distribution)
+    ? a.messaging_patterns.day_of_week_distribution
+    : null;
+  const responseTimes = isNonEmptyObject(a.engagement_metrics?.response_time_analysis)
+    ? a.engagement_metrics.response_time_analysis
+    : null;
+  const initiations = isNonEmptyObject(a.engagement_metrics?.conversation_initiations)
+    ? a.engagement_metrics.conversation_initiations
+    : null;
+  const initiationTotal = initiations ? Object.values(initiations).reduce((s, c) => s + (Number(c) || 0), 0) : 0;
+  const lang = a.language_info;
+  const period = a.conversation_period;
+  const periodStart = period?.start || period?.start_date;
+  const periodEnd = period?.end || period?.end_date;
+  const shared = { styles, COLORS };
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-
-      {/* ── Health status banner ── */}
-      {healthConf && (
-        <View style={[styles.healthBanner, { backgroundColor: healthConf.bg, borderColor: healthConf.color + '40' }]}>
-          <MaterialIcons name={healthConf.icon} size={28} color={healthConf.color} />
-          <View style={{ flex: 1, marginLeft: SPACING.md }}>
-            <Text style={[styles.healthBannerTitle, { color: healthConf.color }]}>
-              {healthConf.label} Conversation
+      {/* ── Health summary ── */}
+      {(healthConf || score !== null) && (
+        <View style={[styles.healthBanner, healthConf && { borderColor: healthConf.color + '55', backgroundColor: healthConf.color + '14' }]}>
+          {score !== null ? (
+            <View style={[styles.scoreCircle, healthConf && { borderColor: healthConf.color }]}>
+              <Text style={[styles.scoreValue, healthConf && { color: healthConf.color }]}>{score}</Text>
+              <Text style={styles.scoreMax}>/100</Text>
+            </View>
+          ) : (
+            <MaterialIcons name={healthConf.icon} size={32} color={healthConf.color} />
+          )}
+          <View style={styles.healthBannerBody}>
+            <Text style={[styles.healthBannerTitle, healthConf && { color: healthConf.color }]}>
+              {healthConf ? `${healthConf.label} conversation` : 'Conversation health'}
             </Text>
-            {(a.red_flags?.total_red_flags > 0 || a.red_flags?.total_warnings > 0) ? (
-              <Text style={styles.healthBannerSub}>
-                {[a.red_flags.total_red_flags > 0 && `${a.red_flags.total_red_flags} red flag${a.red_flags.total_red_flags > 1 ? 's' : ''}`, a.red_flags.total_warnings > 0 && `${a.red_flags.total_warnings} warning${a.red_flags.total_warnings > 1 ? 's' : ''}`].filter(Boolean).join(', ')} detected
-              </Text>
-            ) : (
-              <Text style={styles.healthBannerSub}>No concerning patterns found</Text>
+            <Text style={styles.healthBannerSub}>
+              {flags.length || warnings.length
+                ? [
+                  flags.length ? `${flags.length} red flag${flags.length > 1 ? 's' : ''}` : null,
+                  warnings.length ? `${warnings.length} warning${warnings.length > 1 ? 's' : ''}` : null,
+                ].filter(Boolean).join(', ') + ' found'
+                : 'No concerning patterns found'}
+            </Text>
+            {!!summary.your_name && (
+              <Text style={styles.healthBannerSub}>Analysed from {summary.your_name}'s side</Text>
             )}
           </View>
         </View>
       )}
 
+      {crisisCount > 0 && (
+        <SupportResourcesCard
+          compact
+          resources={DEFAULT_SUPPORT_RESOURCES}
+          message={`${crisisCount} message${crisisCount > 1 ? 's' : ''} in this chat mention${crisisCount > 1 ? '' : 's'} feeling hopeless or unsafe. If you or someone in this chat is struggling, these free services can help:`}
+        />
+      )}
+
+      {/* ── Key insights ── */}
+      {(insights.length > 0 || summary.saved_to_dashboard > 0 || summary.has_timestamps === false) && (
+        <SectionCard {...shared} icon="lightbulb-outline" title="Key insights">
+          {insights.map((text) => (
+            <View key={text} style={styles.insightRow}>
+              <View style={styles.insightDot} />
+              <Text style={styles.insightText}>{text}</Text>
+            </View>
+          ))}
+          {summary.saved_to_dashboard > 0 && (
+            <Text style={styles.noteText}>
+              {formatNumber(summary.saved_to_dashboard)} of your messages were added to your dashboard mood trends.
+            </Text>
+          )}
+          {summary.has_timestamps === false && (
+            <Text style={styles.noteText}>This export has no timestamps, so time-based insights are not available.</Text>
+          )}
+        </SectionCard>
+      )}
+
       {/* ── Overview ── */}
-      <SectionCard icon="bar-chart" title="Overview">
+      <SectionCard {...shared} icon="bar-chart" title="Overview">
         <View style={styles.overviewGrid}>
-          <StatBox label="Messages"     value={totalMsgs} />
-          <StatBox label="Participants" value={Object.keys(a.participants || {}).length} />
-          <StatBox label="Format"       value={data.format_detected || 'N/A'} small />
+          <StatBox styles={styles} label="Messages" value={formatNumber(totalMsgs)} />
+          <StatBox styles={styles} label="Participants" value={participants ? Object.keys(participants).length : 0} />
+          <StatBox styles={styles} label="Format" value={chatFormatLabel(data.format_detected || a.format_detected)} small />
         </View>
-        {(a.basic_stats?.average_message_length != null || a.basic_stats?.avg_message_length != null) && (
-          <View style={styles.overviewExtra}>
-            <MetricRow label="Avg message length" value={`${Math.round(a.basic_stats.average_message_length ?? a.basic_stats.avg_message_length)} chars`} />
-          </View>
+        {a.basic_stats?.average_message_length != null && (
+          <MetricRow styles={styles} label="Average message length" value={`${Math.round(a.basic_stats.average_message_length)} characters`} />
         )}
         {a.basic_stats?.longest_message?.length != null && (
-          <View style={styles.overviewExtra}>
-            <MetricRow label="Longest message" value={`${a.basic_stats.longest_message.length} chars`} />
-          </View>
+          <MetricRow
+            styles={styles}
+            label="Longest message"
+            value={`${formatNumber(a.basic_stats.longest_message.length)} characters${a.basic_stats.longest_message.sender ? ` (${a.basic_stats.longest_message.sender})` : ''}`}
+          />
         )}
-        {a.basic_stats?.messages_per_participant && Object.keys(a.basic_stats.messages_per_participant).length > 0 && (
-          <View style={[styles.overviewExtra, { marginTop: SPACING.sm }]}>
-            <Text style={styles.subSectionLabel}>Messages per person</Text>
-            {Object.entries(a.basic_stats.messages_per_participant).map(([name, count]) => (
-              <View key={name} style={styles.barRow}>
-                <Text style={[styles.barLabel, { width: 80 }]} numberOfLines={1}>{name}</Text>
-                <View style={styles.barTrack}>
-                  <View style={[styles.barFill, { width: `${totalMsgs > 0 ? Math.min((count / totalMsgs) * 100, 100) : 0}%`, backgroundColor: COLORS.primary }]} />
-                </View>
-                <Text style={styles.barPct}>{count}</Text>
-              </View>
-            ))}
-          </View>
+        {a.basic_stats?.media_messages > 0 && (
+          <MetricRow styles={styles} label="Media messages" value={formatNumber(a.basic_stats.media_messages)} />
         )}
-        {importDate && (
-          <View style={styles.overviewExtra}>
-            <MetricRow label="Imported" value={importDate} />
-          </View>
+        {lang?.language_name && (
+          <MetricRow
+            styles={styles}
+            label="Language"
+            value={lang.native_name && lang.native_name !== lang.language_name
+              ? `${lang.language_name} (${lang.native_name})`
+              : lang.language_name || languageName(lang.detected_language)}
+          />
         )}
+        {importDate && <MetricRow styles={styles} label="Imported" value={importDate} />}
       </SectionCard>
 
-      {/* ── Conversation Period ── */}
-      {a.conversation_period && (
-        <SectionCard icon="date-range" title="Conversation Period">
+      {/* ── Conversation period ── */}
+      {(periodStart || periodEnd) && (
+        <SectionCard {...shared} icon="date-range" title="Conversation period">
           <View style={styles.periodRow}>
             <View style={styles.periodDate}>
               <Text style={styles.periodLabel}>Start</Text>
-              <Text style={styles.periodValue}>
-                {a.conversation_period.start
-                  ? new Date(a.conversation_period.start).toLocaleDateString()
-                  : a.conversation_period.start_date || 'N/A'}
-              </Text>
+              <Text style={styles.periodValue}>{periodStart ? new Date(periodStart).toLocaleDateString() : '—'}</Text>
             </View>
             <MaterialIcons name="arrow-forward" size={18} color={COLORS.textLight} />
             <View style={styles.periodDate}>
               <Text style={styles.periodLabel}>End</Text>
-              <Text style={styles.periodValue}>
-                {a.conversation_period.end
-                  ? new Date(a.conversation_period.end).toLocaleDateString()
-                  : a.conversation_period.end_date || 'N/A'}
-              </Text>
+              <Text style={styles.periodValue}>{periodEnd ? new Date(periodEnd).toLocaleDateString() : '—'}</Text>
             </View>
           </View>
-          {a.conversation_period.duration_days != null && (
-            <View style={[styles.periodDurationBadge]}>
-              <Text style={styles.periodDurationText}>{a.conversation_period.duration_days} days total</Text>
+          {period?.duration_days != null && (
+            <View style={styles.periodDurationBadge}>
+              <Text style={styles.periodDurationText}>
+                {formatNumber(period.duration_days)} day{period.duration_days === 1 ? '' : 's'}
+              </Text>
             </View>
           )}
         </SectionCard>
       )}
 
       {/* ── Participants ── */}
-      {a.participants && Object.keys(a.participants).length > 0 && (
-        <SectionCard icon="people" title="Participants">
-          {Object.entries(a.participants).map(([name, info]) => {
+      {participants && (
+        <SectionCard {...shared} icon="people" title="Participants">
+          {Object.entries(participants).map(([name, info]) => {
             const count = info?.message_count ?? (typeof info === 'number' ? info : 0);
-            const pct = totalMsgs > 0 ? Math.round((count / totalMsgs) * 100) : 0;
+            const share = totalMsgs > 0 ? count / totalMsgs : 0;
             const isYou = info?.role === 'you';
             return (
               <View key={name} style={styles.participantRow}>
                 <View style={styles.participantInfo}>
                   <View style={styles.participantNameRow}>
-                    <Text style={styles.participantName}>{name}</Text>
+                    <Text style={styles.participantName} numberOfLines={1}>{name}</Text>
                     {isYou && (
                       <View style={styles.youBadge}>
                         <Text style={styles.youBadgeText}>You</Text>
@@ -208,12 +310,12 @@ export default function ChatDetailScreen({ route }) {
                     )}
                   </View>
                   <View style={styles.pctBarTrack}>
-                    <View style={[styles.pctBarFill, { width: `${pct}%`, backgroundColor: isYou ? COLORS.primary : COLORS.secondary }]} />
+                    <View style={[styles.pctBarFill, { width: pct(share), backgroundColor: isYou ? COLORS.primary : COLORS.secondary }]} />
                   </View>
                 </View>
                 <View style={styles.participantCountCol}>
-                  <Text style={styles.participantCount}>{count}</Text>
-                  <Text style={styles.participantPct}>{pct}%</Text>
+                  <Text style={styles.participantCount}>{formatNumber(count)}</Text>
+                  <Text style={styles.participantPct}>{pct(share)}</Text>
                 </View>
               </View>
             );
@@ -221,57 +323,69 @@ export default function ChatDetailScreen({ route }) {
         </SectionCard>
       )}
 
-      {/* ── Sentiment Analysis ── */}
-      {a.sentiment_analysis && Object.keys(a.sentiment_analysis).length > 0 && (
-        <SectionCard icon="mood" title="Sentiment Analysis">
-          {Object.entries(a.sentiment_analysis).map(([name, data]) => (
-            <View key={name} style={styles.sentimentParticipant}>
-              <Text style={styles.subSectionLabel}>{name}</Text>
-              {[['positive', COLORS.success], ['neutral', COLORS.textSecondary], ['negative', COLORS.error]].map(([key, fillColor]) => (
-                <View key={key} style={styles.barRow}>
-                  <Text style={styles.barLabel}>{key}</Text>
-                  <View style={styles.barTrack}>
-                    <View style={[styles.barFill, { width: `${Math.min((data[key + '_ratio'] || 0) * 100, 100)}%`, backgroundColor: fillColor }]} />
-                  </View>
-                  <Text style={styles.barPct}>{Math.round((data[key + '_ratio'] || 0) * 100)}%</Text>
+      {/* ── Sentiment per person ── */}
+      {isNonEmptyObject(a.sentiment_analysis) && (
+        <SectionCard {...shared} icon="mood" title="Emotional tone">
+          {Object.entries(a.sentiment_analysis).map(([name, s]) => {
+            if (!s || typeof s !== 'object') return null;
+            const emotions = Array.isArray(s.top_emotions) ? s.top_emotions.filter((e) => e && e.emotion) : [];
+            return (
+              <View key={name} style={styles.sentimentParticipant}>
+                <View style={styles.sentimentHeader}>
+                  <Text style={styles.sentimentName} numberOfLines={1}>{name}</Text>
+                  {!!s.overall && <SentimentBadge sentiment={s.overall} size="sm" />}
                 </View>
-              ))}
-            </View>
-          ))}
+                <BarRow styles={styles} label="Positive" ratio={s.positive_ratio} value={pct(s.positive_ratio)} color={COLORS.success} />
+                <BarRow styles={styles} label="Neutral" ratio={s.neutral_ratio} value={pct(s.neutral_ratio)} color={COLORS.textSecondary} />
+                <BarRow styles={styles} label="Negative" ratio={s.negative_ratio} value={pct(s.negative_ratio)} color={COLORS.error} />
+                {emotions.length > 0 && (
+                  <View style={styles.chipRow}>
+                    {emotions.slice(0, 5).map((e) => (
+                      <View key={e.emotion} style={styles.chip}>
+                        <Text style={styles.chipText}>
+                          {capitalize(e.emotion)}{typeof e.share === 'number' ? ` ${pct(e.share)}` : ''}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
+              </View>
+            );
+          })}
         </SectionCard>
       )}
 
-      {/* ── Messaging Patterns ── */}
-      {a.messaging_patterns && (
-        (a.messaging_patterns.most_active_hours?.length > 0 || a.messaging_patterns.day_of_week_distribution)
-      ) && (
-        <SectionCard icon="schedule" title="Messaging Patterns">
-          {a.messaging_patterns.most_active_hours?.length > 0 && (
+      {/* ── Messaging patterns ── */}
+      {(hours.length > 0 || days) && (
+        <SectionCard {...shared} icon="schedule" title="Messaging patterns">
+          {hours.length > 0 && (
             <>
-              <Text style={styles.subSectionLabel}>Most Active Hours</Text>
+              <Text style={styles.subSectionLabel}>Most active hours</Text>
               <View style={styles.peakHoursRow}>
-                {a.messaging_patterns.most_active_hours.slice(0, 5).map((h, i) => (
-                  <View key={i} style={styles.peakHourChip}>
+                {hours.slice(0, 5).map((h) => (
+                  <View key={String(h.hour)} style={styles.peakHourChip}>
                     <Text style={styles.peakHourText}>{h.hour}</Text>
-                    <Text style={styles.peakHourCount}>{h.count}</Text>
+                    <Text style={styles.peakHourCount}>{formatNumber(h.count)}</Text>
                   </View>
                 ))}
               </View>
             </>
           )}
-          {a.messaging_patterns.day_of_week_distribution && (
+          {days && (
             <>
-              <Text style={[styles.subSectionLabel, { marginTop: SPACING.md }]}>Day of Week</Text>
-              {Object.entries(a.messaging_patterns.day_of_week_distribution)
+              <Text style={[styles.subSectionLabel, styles.subSectionSpaced]}>Day of week</Text>
+              {Object.entries(days)
                 .sort((x, y) => y[1] - x[1])
                 .map(([day, count]) => (
-                  <View key={day} style={styles.barRow}>
-                    <Text style={[styles.barLabel, { width: 36 }]}>{day.slice(0, 3)}</Text>
-                    <View style={styles.barTrack}>
-                      <View style={[styles.barFill, { width: `${totalMsgs > 0 ? Math.min((count / totalMsgs) * 100, 100) : 0}%`, backgroundColor: COLORS.primary }]} />
-                    </View>
-                    <Text style={styles.barPct}>{count}</Text>
-                  </View>
+                  <BarRow
+                    key={day}
+                    styles={styles}
+                    label={day.slice(0, 3)}
+                    labelWidth={40}
+                    ratio={totalMsgs > 0 ? count / totalMsgs : 0}
+                    value={formatNumber(count)}
+                    color={COLORS.primary}
+                  />
                 ))}
             </>
           )}
@@ -279,91 +393,72 @@ export default function ChatDetailScreen({ route }) {
       )}
 
       {/* ── Engagement ── */}
-      {a.engagement_metrics && (
-        (a.engagement_metrics.response_time_analysis && Object.keys(a.engagement_metrics.response_time_analysis).length > 0) ||
-        (a.engagement_metrics.conversation_initiations && Object.keys(a.engagement_metrics.conversation_initiations).length > 0)
-      ) && (
-        <SectionCard icon="trending-up" title="Engagement">
-          {a.engagement_metrics.response_time_analysis && Object.keys(a.engagement_metrics.response_time_analysis).length > 0 && (
+      {(responseTimes || initiations) && (
+        <SectionCard {...shared} icon="trending-up" title="Engagement">
+          {responseTimes && (
             <>
-              <Text style={styles.subSectionLabel}>Response Times</Text>
-              {Object.entries(a.engagement_metrics.response_time_analysis).map(([name, times]) => (
+              <Text style={styles.subSectionLabel}>Typical reply time</Text>
+              {Object.entries(responseTimes).map(([name, times]) => (
                 <View key={name} style={styles.engagementPersonRow}>
                   <Text style={styles.engagementName}>{name}</Text>
-                  <MetricRow label="Avg" value={formatDuration(times.average_minutes)} />
-                  <MetricRow label="Fastest" value={formatDuration(times.fastest_minutes)} />
+                  <MetricRow styles={styles} label="Median" value={formatDuration(times?.median_minutes ?? times?.average_minutes)} />
+                  <MetricRow styles={styles} label="Average" value={formatDuration(times?.average_minutes)} />
                 </View>
               ))}
             </>
           )}
-          {a.engagement_metrics.conversation_initiations && Object.keys(a.engagement_metrics.conversation_initiations).length > 0 && (
+          {initiations && (
             <>
-              <Text style={[styles.subSectionLabel, { marginTop: SPACING.md }]}>Who Starts Convos</Text>
-              {(() => {
-                const initiations = a.engagement_metrics.conversation_initiations;
-                const total = Object.values(initiations).reduce((s, c) => s + c, 0);
-                return Object.entries(initiations).map(([name, count]) => (
-                  <View key={name} style={styles.barRow}>
-                    <Text style={[styles.barLabel, { width: 80 }]} numberOfLines={1}>{name}</Text>
-                    <View style={styles.barTrack}>
-                      <View style={[styles.barFill, { width: `${total > 0 ? (count / total) * 100 : 0}%`, backgroundColor: COLORS.secondary }]} />
-                    </View>
-                    <Text style={styles.barPct}>{count}x</Text>
-                  </View>
-                ));
-              })()}
+              <Text style={[styles.subSectionLabel, styles.subSectionSpaced]}>Who starts conversations</Text>
+              {Object.entries(initiations).map(([name, count]) => (
+                <BarRow
+                  key={name}
+                  styles={styles}
+                  label={name}
+                  labelWidth={90}
+                  ratio={initiationTotal > 0 ? count / initiationTotal : 0}
+                  value={`${formatNumber(count)}×`}
+                  color={COLORS.secondary}
+                />
+              ))}
             </>
           )}
         </SectionCard>
       )}
 
-      {/* ── Red Flags ── */}
-      {(a.red_flags?.red_flags?.length > 0 || a.red_flags?.warnings?.length > 0) ? (
-        <SectionCard icon="warning" title="Red Flags & Warnings" titleColor={COLORS.error} accent={COLORS.error}>
-          {a.red_flags.red_flags?.map((f, i) => (
-            <View key={`rf-${i}`} style={styles.warningRow}>
-              <MaterialIcons name="warning" size={14} color={COLORS.error} style={{ marginTop: 2 }} />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.warningType}>{f.type?.replace(/_/g, ' ')} · {f.severity}</Text>
-                <Text style={styles.warningText}>{f.description}</Text>
-                <Text style={styles.warningSuggestion}>💡 {f.suggestion}</Text>
-              </View>
-            </View>
+      {/* ── Red flags ── */}
+      {flags.length > 0 || warnings.length > 0 ? (
+        <SectionCard {...shared} icon="warning" title="Red flags & warnings" titleColor={COLORS.error} accent={COLORS.error}>
+          {flags.map((f, i) => (
+            <FlagRow key={`rf-${i}-${f.type || ''}`} {...shared} flag={f} />
           ))}
-          {a.red_flags.warnings?.map((w, i) => (
-            <View key={`w-${i}`} style={styles.warningRow}>
-              <MaterialIcons name="error-outline" size={14} color={COLORS.warning} style={{ marginTop: 2 }} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.warningType, { color: COLORS.warning }]}>{w.type?.replace(/_/g, ' ')} · {w.severity}</Text>
-                <Text style={[styles.warningText, { color: COLORS.textSecondary }]}>{w.description}</Text>
-                <Text style={styles.warningSuggestion}>💡 {w.suggestion}</Text>
-              </View>
-            </View>
+          {warnings.map((w, i) => (
+            <FlagRow key={`w-${i}-${w.type || ''}`} {...shared} flag={w} warning />
           ))}
         </SectionCard>
-      ) : healthConf && a.red_flags && (
-        <SectionCard icon="check-circle" title="Communication Health" titleColor={COLORS.success}>
-          <Text style={styles.noFlagsText}>✅ No significant issues detected in your conversation patterns!</Text>
+      ) : healthConf ? (
+        <SectionCard {...shared} icon="check-circle" title="Communication health" titleColor={COLORS.success}>
+          <Text style={styles.noFlagsText}>No significant issues detected in these conversation patterns.</Text>
         </SectionCard>
-      )}
+      ) : null}
 
-      {/* ── Emoji Stats ── */}
-      {a.emoji_stats && Object.keys(a.emoji_stats).length > 0 && (
-        <SectionCard icon="emoji-emotions" title="Emoji Usage">
+      {/* ── Emoji usage ── */}
+      {isNonEmptyObject(a.emoji_stats) && (
+        <SectionCard {...shared} icon="emoji-emotions" title="Emoji usage">
           {Object.entries(a.emoji_stats).map(([name, stats]) => (
             <View key={name} style={styles.sentimentParticipant}>
               <Text style={styles.subSectionLabel}>{name}</Text>
               <View style={styles.overviewGrid}>
-                <StatBox label="Total" value={stats.total_emojis ?? 0} />
-                <StatBox label="Per Msg" value={stats.emojis_per_message ?? 0} />
-                <StatBox label="Unique" value={stats.unique_emojis ?? 0} />
+                <StatBox styles={styles} label="Total" value={formatNumber(stats?.total_emojis ?? 0)} />
+                <StatBox styles={styles} label="Per message" value={stats?.emojis_per_message ?? 0} />
+                <StatBox styles={styles} label="Unique" value={stats?.unique_emojis ?? 0} />
               </View>
-              {stats.most_used_emojis?.length > 0 && (
-                <View style={[styles.emojiRow, { marginTop: SPACING.sm }]}>
-                  {stats.most_used_emojis.slice(0, 10).map((e, i) => (
-                    <View key={i} style={styles.emojiChip}>
+              {Array.isArray(stats?.most_used_emojis) && stats.most_used_emojis.length > 0 && (
+                <View style={[styles.chipRow, styles.emojiRow]}>
+                  {stats.most_used_emojis.slice(0, 10).map((e) => (
+                    <View key={e.emoji} style={styles.emojiChip}>
                       <Text style={styles.emojiChar}>{e.emoji}</Text>
-                      <Text style={styles.emojiCount}>{e.count}</Text>
+                      <Text style={styles.emojiCount}>{formatNumber(e.count)}</Text>
                     </View>
                   ))}
                 </View>
@@ -372,32 +467,59 @@ export default function ChatDetailScreen({ route }) {
           ))}
         </SectionCard>
       )}
-
     </ScrollView>
   );
 }
 
-// ── Styles ────────────────────────────────────────────────────────────────────
-
 const makeStyles = (COLORS) => StyleSheet.create({
   container: { flex: 1, backgroundColor: COLORS.background },
   content: { padding: SPACING.lg, paddingBottom: SPACING.xxxl },
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: SPACING.md },
-  errorText: { ...FONTS.medium, color: COLORS.error, marginTop: SPACING.sm },
+  center: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: SPACING.md, padding: SPACING.xl },
+  flex1: { flex: 1 },
+  errorText: { ...FONTS.medium, color: COLORS.text, marginTop: SPACING.sm, textAlign: 'center' },
+  errorActions: { flexDirection: 'row', gap: SPACING.md, marginTop: SPACING.md },
+  retryBtn: {
+    backgroundColor: COLORS.primary,
+    paddingHorizontal: SPACING.xl,
+    paddingVertical: SPACING.md,
+    borderRadius: RADIUS.md,
+  },
+  retryBtnText: { ...FONTS.semiBold, color: COLORS.textOnPrimary },
+  retryBtnGhost: {
+    paddingHorizontal: SPACING.xl,
+    paddingVertical: SPACING.md,
+    borderRadius: RADIUS.md,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  retryBtnGhostText: { ...FONTS.semiBold, color: COLORS.textSecondary },
 
-  // Health Banner
   healthBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     borderRadius: RADIUS.lg,
     borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.surface,
     padding: SPACING.lg,
     marginBottom: SPACING.md,
   },
-  healthBannerTitle: { ...FONTS.bold, fontSize: FONTS.sizes.lg },
+  healthBannerBody: { flex: 1, marginLeft: SPACING.md },
+  healthBannerTitle: { ...FONTS.bold, fontSize: FONTS.sizes.lg, color: COLORS.text },
   healthBannerSub: { ...FONTS.regular, fontSize: FONTS.sizes.sm, color: COLORS.textSecondary, marginTop: 2 },
+  scoreCircle: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    borderWidth: 4,
+    borderColor: COLORS.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: COLORS.surface,
+  },
+  scoreValue: { ...FONTS.bold, fontSize: FONTS.sizes.xxl, color: COLORS.primary, lineHeight: 26 },
+  scoreMax: { ...FONTS.regular, fontSize: FONTS.sizes.xs, color: COLORS.textLight },
 
-  // Card
   card: {
     backgroundColor: COLORS.surface,
     borderRadius: RADIUS.lg,
@@ -405,11 +527,23 @@ const makeStyles = (COLORS) => StyleSheet.create({
     marginBottom: SPACING.md,
     ...SHADOWS.small,
   },
+  cardAccent: { borderLeftWidth: 3 },
   cardTitleRow: { flexDirection: 'row', alignItems: 'center', marginBottom: SPACING.md },
   cardTitleText: { ...FONTS.bold, fontSize: FONTS.sizes.lg, color: COLORS.text, marginLeft: SPACING.sm },
 
-  // Overview grid
-  overviewGrid: { flexDirection: 'row', gap: SPACING.md },
+  insightRow: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: SPACING.sm },
+  insightDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: COLORS.primary,
+    marginTop: 7,
+    marginRight: SPACING.sm,
+  },
+  insightText: { ...FONTS.regular, fontSize: FONTS.sizes.md, color: COLORS.text, lineHeight: 20, flex: 1 },
+  noteText: { ...FONTS.regular, fontSize: FONTS.sizes.sm, color: COLORS.textSecondary, lineHeight: 18, marginTop: SPACING.xs },
+
+  overviewGrid: { flexDirection: 'row', gap: SPACING.md, marginBottom: SPACING.sm },
   statBox: {
     flex: 1,
     backgroundColor: COLORS.primary + '10',
@@ -418,11 +552,9 @@ const makeStyles = (COLORS) => StyleSheet.create({
     alignItems: 'center',
   },
   statValue: { ...FONTS.bold, fontSize: FONTS.sizes.xxl, color: COLORS.primary },
-  statValueSm: { fontSize: FONTS.sizes.md },
+  statValueSm: { fontSize: FONTS.sizes.md, lineHeight: 30 },
   statLabel: { ...FONTS.regular, fontSize: FONTS.sizes.xs, color: COLORS.textSecondary, marginTop: 2 },
-  overviewExtra: { marginTop: SPACING.sm },
 
-  // Period
   periodRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   periodDate: { alignItems: 'center', flex: 1 },
   periodLabel: { ...FONTS.regular, fontSize: FONTS.sizes.xs, color: COLORS.textLight, marginBottom: 2 },
@@ -437,7 +569,6 @@ const makeStyles = (COLORS) => StyleSheet.create({
   },
   periodDurationText: { ...FONTS.semiBold, fontSize: FONTS.sizes.sm, color: COLORS.primary },
 
-  // Participants
   participantRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -447,7 +578,7 @@ const makeStyles = (COLORS) => StyleSheet.create({
   },
   participantInfo: { flex: 1, marginRight: SPACING.md },
   participantNameRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginBottom: SPACING.xs },
-  participantName: { ...FONTS.medium, fontSize: FONTS.sizes.md, color: COLORS.text },
+  participantName: { ...FONTS.medium, fontSize: FONTS.sizes.md, color: COLORS.text, flexShrink: 1 },
   youBadge: {
     backgroundColor: COLORS.primary + '20',
     paddingHorizontal: SPACING.sm,
@@ -461,52 +592,88 @@ const makeStyles = (COLORS) => StyleSheet.create({
   participantCount: { ...FONTS.semiBold, fontSize: FONTS.sizes.md, color: COLORS.text },
   participantPct: { ...FONTS.regular, fontSize: FONTS.sizes.xs, color: COLORS.textSecondary },
 
-  // Sentiment bars
+  sentimentParticipant: {
+    marginBottom: SPACING.md,
+    paddingBottom: SPACING.md,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.divider,
+  },
+  sentimentHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.sm,
+    marginBottom: SPACING.sm,
+  },
+  sentimentName: { ...FONTS.semiBold, fontSize: FONTS.sizes.md, color: COLORS.text, flex: 1 },
   barRow: { flexDirection: 'row', alignItems: 'center', marginBottom: SPACING.sm },
-  barLabel: { ...FONTS.medium, fontSize: FONTS.sizes.sm, color: COLORS.textSecondary, width: 70, textTransform: 'capitalize' },
-  barTrack: { flex: 1, height: 8, backgroundColor: COLORS.border, borderRadius: 4, overflow: 'hidden', marginHorizontal: SPACING.sm },
+  barLabel: { ...FONTS.medium, fontSize: FONTS.sizes.sm, color: COLORS.textSecondary, width: 70 },
+  barTrack: {
+    flex: 1,
+    height: 8,
+    backgroundColor: COLORS.border,
+    borderRadius: 4,
+    overflow: 'hidden',
+    marginHorizontal: SPACING.sm,
+  },
   barFill: { height: 8, borderRadius: 4 },
-  barPct: { ...FONTS.medium, fontSize: FONTS.sizes.sm, color: COLORS.text, width: 38, textAlign: 'right' },
+  barPct: { ...FONTS.medium, fontSize: FONTS.sizes.sm, color: COLORS.text, minWidth: 40, textAlign: 'right' },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm, marginTop: SPACING.xs },
+  chip: {
+    backgroundColor: COLORS.primaryLight + '20',
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.xs,
+    borderRadius: RADIUS.full,
+  },
+  chipText: { ...FONTS.medium, fontSize: FONTS.sizes.sm, color: COLORS.primary },
 
-  // Metric rows
   metricRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
+    gap: SPACING.md,
     paddingVertical: SPACING.sm,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.divider,
   },
   metricLabel: { ...FONTS.regular, fontSize: FONTS.sizes.md, color: COLORS.textSecondary },
-  metricValue: { ...FONTS.semiBold, fontSize: FONTS.sizes.md, color: COLORS.text },
+  metricValue: { ...FONTS.semiBold, fontSize: FONTS.sizes.md, color: COLORS.text, flexShrink: 1, textAlign: 'right' },
 
-  // Peak hours
   peakHoursRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm },
   peakHourChip: {
     backgroundColor: COLORS.primary + '15',
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.xs,
     borderRadius: RADIUS.full,
+    alignItems: 'center',
   },
   peakHourText: { ...FONTS.semiBold, fontSize: FONTS.sizes.sm, color: COLORS.primary },
-
-  // Sub-section
-  subSectionLabel: { ...FONTS.semiBold, fontSize: FONTS.sizes.sm, color: COLORS.textSecondary, marginBottom: SPACING.sm, textTransform: 'uppercase', letterSpacing: 0.5 },
-  sentimentParticipant: { marginBottom: SPACING.md, paddingBottom: SPACING.md, borderBottomWidth: 1, borderBottomColor: COLORS.divider },
-  engagementPersonRow: { marginBottom: SPACING.sm, paddingBottom: SPACING.sm, borderBottomWidth: 1, borderBottomColor: COLORS.divider },
-  engagementName: { ...FONTS.semiBold, fontSize: FONTS.sizes.md, color: COLORS.text, marginBottom: SPACING.xs },
-
-  // Peak hours
   peakHourCount: { ...FONTS.regular, fontSize: FONTS.sizes.xs, color: COLORS.textSecondary, marginTop: 1 },
 
-  // Warnings
+  subSectionLabel: {
+    ...FONTS.semiBold,
+    fontSize: FONTS.sizes.sm,
+    color: COLORS.textSecondary,
+    marginBottom: SPACING.sm,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  subSectionSpaced: { marginTop: SPACING.md },
+  engagementPersonRow: {
+    marginBottom: SPACING.sm,
+    paddingBottom: SPACING.sm,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.divider,
+  },
+  engagementName: { ...FONTS.semiBold, fontSize: FONTS.sizes.md, color: COLORS.text, marginBottom: SPACING.xs },
+
   warningRow: { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.md, alignItems: 'flex-start' },
-  warningType: { ...FONTS.semiBold, fontSize: FONTS.sizes.sm, color: COLORS.error, marginBottom: 2, textTransform: 'capitalize' },
-  warningText: { ...FONTS.regular, fontSize: FONTS.sizes.md, color: COLORS.error, lineHeight: 20 },
+  warningIcon: { marginTop: 2 },
+  warningType: { ...FONTS.semiBold, fontSize: FONTS.sizes.sm, marginBottom: 2 },
+  warningText: { ...FONTS.regular, fontSize: FONTS.sizes.md, color: COLORS.text, lineHeight: 20 },
   warningSuggestion: { ...FONTS.regular, fontSize: FONTS.sizes.sm, color: COLORS.textSecondary, marginTop: 2, lineHeight: 18 },
   noFlagsText: { ...FONTS.regular, fontSize: FONTS.sizes.md, color: COLORS.success, textAlign: 'center', paddingVertical: SPACING.sm },
 
-  // Emojis
-  emojiRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm },
+  emojiRow: { marginTop: SPACING.sm },
   emojiChip: {
     flexDirection: 'row',
     alignItems: 'center',

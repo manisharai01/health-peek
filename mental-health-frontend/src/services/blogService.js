@@ -1,95 +1,73 @@
-import apiService from './api';
+import { ApiService, UPLOAD_TIMEOUT_MS } from './base';
 
-const API_BASE = process.env.REACT_APP_API_URL || 'http://localhost:8000';
-
-export const blogService = {
-  // ─── Legacy hardcoded blog endpoints ───────────────────────────
+export class BlogService extends ApiService {
+  // ─── Built-in articles (used by recommendations) ───────────────
   async getBlog(blogId) {
-    return apiService.request(`/blogs/${blogId}`);
-  },
+    return this.request(`/blogs/${encodeURIComponent(blogId)}`);
+  }
 
   async getAllBlogs() {
-    return apiService.request('/blogs/');
-  },
+    return this.request('/blogs/');
+  }
 
   async getBlogsByCategory(category) {
-    return apiService.request(`/blogs/?category=${encodeURIComponent(category)}`);
-  },
+    return this.get('/blogs/', { category });
+  }
 
   async getBlogsByTag(tag) {
-    return apiService.request(`/blogs/?tag=${encodeURIComponent(tag)}`);
-  },
+    return this.get('/blogs/', { tag });
+  }
 
-  // ─── Admin blog CRUD ──────────────────────────────────────────
+  // ─── Admin-published articles ──────────────────────────────────
   async getAdminBlogs() {
-    return apiService.request('/blogs/admin-posts');
-  },
+    return this.request('/blogs/admin-posts');
+  }
 
   async getAdminBlog(blogId) {
-    return apiService.request(`/blogs/admin-posts/${blogId}`);
-  },
+    return this.request(`/blogs/admin-posts/${encodeURIComponent(blogId)}`);
+  }
 
   async createAdminBlog(formData) {
-    const token = localStorage.getItem('authToken');
-    const res = await fetch(`${API_BASE}/blogs/admin-posts`, {
+    return this.request('/blogs/admin-posts', {
       method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
       body: formData,
+      timeout: UPLOAD_TIMEOUT_MS,
     });
-    if (!res.ok) {
-      const err = await res.text();
-      throw new Error(err || 'Failed to create blog');
-    }
-    return res.json();
-  },
+  }
 
   async updateAdminBlog(blogId, formData) {
-    const token = localStorage.getItem('authToken');
-    const res = await fetch(`${API_BASE}/blogs/admin-posts/${blogId}`, {
+    return this.request(`/blogs/admin-posts/${encodeURIComponent(blogId)}`, {
       method: 'PUT',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
       body: formData,
+      timeout: UPLOAD_TIMEOUT_MS,
     });
-    if (!res.ok) {
-      const err = await res.text();
-      throw new Error(err || 'Failed to update blog');
-    }
-    return res.json();
-  },
+  }
 
   async deleteAdminBlog(blogId) {
-    return apiService.request(`/blogs/admin-posts/${blogId}`, { method: 'DELETE' });
-  },
+    return this.request(`/blogs/admin-posts/${encodeURIComponent(blogId)}`, { method: 'DELETE' });
+  }
 
+  /** One like per user; returns { likes, liked }. */
   async likeBlog(blogId) {
-    return apiService.request(`/blogs/admin-posts/${blogId}/like`, { method: 'POST' });
-  },
+    return this.request(`/blogs/admin-posts/${encodeURIComponent(blogId)}/like`, { method: 'POST' });
+  }
 
-  // ─── RSS feed ─────────────────────────────────────────────────
+  // ─── RSS feed ──────────────────────────────────────────────────
   async getRssArticles() {
-    return apiService.request('/blogs/rss');
-  },
+    return this.request('/blogs/rss');
+  }
 
-  // ─── Admin status ─────────────────────────────────────────────
+  // ─── Admin status ──────────────────────────────────────────────
   async checkAdmin() {
-    return apiService.request('/blogs/check-admin');
-  },
+    return this.request('/blogs/check-admin');
+  }
 
   async makeAdmin(email) {
     const formData = new FormData();
     formData.append('target_email', email);
-    const token = localStorage.getItem('authToken');
-    const res = await fetch(`${API_BASE}/blogs/make-admin`, {
-      method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      body: formData,
-    });
-    if (!res.ok) {
-      const err = await res.text();
-      throw new Error(err || 'Failed to make admin');
-    }
-    return res.json();
-  },
-};
+    return this.request('/blogs/make-admin', { method: 'POST', body: formData });
+  }
+}
 
+export const blogService = new BlogService();
 export default blogService;

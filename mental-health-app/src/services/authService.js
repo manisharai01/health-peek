@@ -2,30 +2,38 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import api from './api';
 import { CONFIG } from '../config';
 
+const normalizeEmail = (email) => String(email || '').trim().toLowerCase();
+
 const authService = {
   async login(email, password) {
-    const data = await api.post('/auth/login', { email, password });
+    const data = await api.post('/auth/login', { email: normalizeEmail(email), password });
     await this.setAuth(data.access_token, data.user);
     return data;
   },
 
   async register(email, password, full_name) {
-    const data = await api.post('/auth/register', { email, password, full_name });
+    const data = await api.post('/auth/register', {
+      email: normalizeEmail(email),
+      password,
+      full_name: (full_name || '').trim(),
+    });
     await this.setAuth(data.access_token, data.user);
     return data;
   },
 
   async logout() {
     try {
-      await api.post('/auth/logout');
+      // Stateless JWT: the server call is best-effort and must never trigger the
+      // "session expired" handler.
+      await api.post('/auth/logout', undefined, { skipAuthHandling: true, timeout: 5000 });
     } catch {
       // Ignore server errors on logout
     }
     await this.clearAuth();
   },
 
-  async getCurrentUser() {
-    return api.get('/auth/me');
+  async getCurrentUser(options = {}) {
+    return api.get('/auth/me', {}, options);
   },
 
   async validateToken() {
@@ -37,13 +45,21 @@ const authService = {
   },
 
   async updateProfileImage(base64Image) {
-    return api.post('/auth/profile-image', { profile_image: base64Image });
+    return api.post('/auth/profile-image', { profile_image: base64Image }, { timeout: CONFIG.UPLOAD_TIMEOUT });
   },
 
   // Local storage helpers
   async setAuth(token, user) {
     await AsyncStorage.setItem(CONFIG.TOKEN_KEY, token);
-    await AsyncStorage.setItem(CONFIG.USER_KEY, JSON.stringify(user));
+    await AsyncStorage.setItem(CONFIG.USER_KEY, JSON.stringify(user || {}));
+  },
+
+  async saveUser(user) {
+    try {
+      await AsyncStorage.setItem(CONFIG.USER_KEY, JSON.stringify(user || {}));
+    } catch {
+      // non-fatal: the in-memory user is still updated
+    }
   },
 
   async getToken() {
@@ -52,7 +68,12 @@ const authService = {
 
   async getUser() {
     const user = await AsyncStorage.getItem(CONFIG.USER_KEY);
-    return user ? JSON.parse(user) : null;
+    if (!user) return null;
+    try {
+      return JSON.parse(user);
+    } catch {
+      return null;
+    }
   },
 
   async isAuthenticated() {

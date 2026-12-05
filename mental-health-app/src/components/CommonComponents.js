@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -6,6 +6,8 @@ import {
   ActivityIndicator,
   StyleSheet,
   Modal,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import { FONTS, SPACING, RADIUS, SHADOWS } from '../theme';
@@ -34,10 +36,10 @@ export function ErrorBanner({ message, onDismiss }) {
   if (!message) return null;
   return (
     <View style={styles.errorBanner}>
-      <MaterialIcons name="error-outline" size={18} color={COLORS.error} style={{ marginRight: SPACING.sm }} />
+      <MaterialIcons name="error-outline" size={18} color={COLORS.error} style={styles.errorIcon} />
       <Text style={styles.errorText}>{message}</Text>
       {onDismiss && (
-        <TouchableOpacity onPress={onDismiss} style={styles.errorDismissBtn}>
+        <TouchableOpacity onPress={onDismiss} style={styles.errorDismissBtn} accessibilityLabel="Dismiss">
           <MaterialIcons name="close" size={18} color={COLORS.error} />
         </TouchableOpacity>
       )}
@@ -66,7 +68,7 @@ export function EmptyState({ iconName = 'inbox', title, message, actionLabel, on
 export function ConfirmDialog({ visible, title, message, onConfirm, onCancel, confirmText = 'Confirm', cancelText = 'Cancel', destructive = false }) {
   const { styles } = useStyles();
   return (
-    <Modal visible={visible} transparent animationType="fade">
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
       <View style={styles.modalOverlay}>
         <View style={styles.dialogCard}>
           <Text style={styles.dialogTitle}>{title}</Text>
@@ -87,6 +89,34 @@ export function ConfirmDialog({ visible, title, message, onConfirm, onCancel, co
     </Modal>
   );
 }
+
+// Android 15+ draws apps edge-to-edge (targetSdk 35+), so the window no longer shrinks for the
+// keyboard; pad the content there, as on iOS. Older Android versions resize the window themselves.
+const KEYBOARD_BEHAVIOR =
+  Platform.OS === 'ios' || (Platform.OS === 'android' && Platform.Version >= 35) ? 'padding' : undefined;
+
+/**
+ * Keeps its content (e.g. a bottom input bar) above the on-screen keyboard. Measures its own
+ * position in the window, so it works under navigation headers without knowing their height.
+ */
+export function KeyboardAvoider({ style, children }) {
+  const ref = useRef(null);
+  const [offset, setOffset] = useState(0);
+  const handleLayout = () => {
+    ref.current?.measureInWindow?.((_x, y) => {
+      if (Number.isFinite(y)) setOffset(y);
+    });
+  };
+  return (
+    <View ref={ref} style={style} onLayout={handleLayout} collapsable={false}>
+      <KeyboardAvoidingView style={keyboardStyles.fill} behavior={KEYBOARD_BEHAVIOR} keyboardVerticalOffset={offset}>
+        {children}
+      </KeyboardAvoidingView>
+    </View>
+  );
+}
+
+const keyboardStyles = StyleSheet.create({ fill: { flex: 1 } });
 
 export function SectionHeader({ title, subtitle, rightAction }) {
   const { styles } = useStyles();
@@ -144,14 +174,17 @@ const makeStyles = (COLORS) => StyleSheet.create({
     marginTop: SPACING.md,
   },
   errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
     backgroundColor: COLORS.error + '15',
     borderLeftWidth: 4,
     borderLeftColor: COLORS.error,
     paddingHorizontal: SPACING.lg,
-    marginHorizontal: SPACING.lg,
+    paddingVertical: SPACING.md,
     marginBottom: SPACING.md,
     borderRadius: RADIUS.sm,
   },
+  errorIcon: { marginRight: SPACING.sm },
   errorText: { ...FONTS.medium, fontSize: FONTS.sizes.md, color: COLORS.error, flex: 1 },
   errorDismissBtn: { padding: 2, marginLeft: SPACING.md },
   emptyContainer: {

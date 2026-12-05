@@ -1,94 +1,237 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { analysisService } from '../../services';
-import { useAnalysis } from '../../context/AnalysisContext';
-import { LoadingSpinner, ErrorMessage } from '../common';
+import {
+  isJsonChat,
+  previewTelegramJson,
+  guessParticipant,
+  CHAT_PART_CHARS,
+} from '../../services/analysisService';
+import { useAuth } from '../../context/AuthContext';
+import { LoadingSpinner, ErrorAlert } from '../common';
+import ChatAnalysisResults from './ChatAnalysisResults';
+import { LANGUAGE_OPTIONS } from '../../constants/languages';
 import './ChatImport.css';
-
-// Language options: 6 Indian + 13 international + Hinglish + auto-detect
-const LANGUAGE_OPTIONS = [
-  { code: '', label: '🌐 Auto-detect', group: 'Auto' },
-  // ── Indian & Hinglish ──────────────────────────────────────
-  { code: 'hinglish', label: '🇮🇳 Hinglish (WhatsApp Hindi-English)', group: 'Indian' },
-  { code: 'hi',       label: '🇮🇳 Hindi (हिन्दी)',                    group: 'Indian' },
-  { code: 'bn',       label: '🇮🇳 Bengali (বাংলা)',                   group: 'Indian' },
-  { code: 'ta',       label: '🇮🇳 Tamil (தமிழ்)',                    group: 'Indian' },
-  { code: 'te',       label: '🇮🇳 Telugu (తెలుగు)',                  group: 'Indian' },
-  { code: 'mr',       label: '🇮🇳 Marathi (मराठी)',                  group: 'Indian' },
-  { code: 'gu',       label: '🇮🇳 Gujarati (ગુજરાતી)',               group: 'Indian' },
-  // ── International ─────────────────────────────────────────
-  { code: 'en',  label: '🇬🇧 English',    group: 'International' },
-  { code: 'es',  label: '🇪🇸 Spanish',    group: 'International' },
-  { code: 'fr',  label: '🇫🇷 French',     group: 'International' },
-  { code: 'de',  label: '🇩🇪 German',     group: 'International' },
-  { code: 'pt',  label: '🇧🇷 Portuguese', group: 'International' },
-  { code: 'ar',  label: '🇸🇦 Arabic',     group: 'International' },
-  { code: 'ru',  label: '🇷🇺 Russian',    group: 'International' },
-  { code: 'ja',  label: '🇯🇵 Japanese',   group: 'International' },
-  { code: 'zh',  label: '🇨🇳 Chinese',    group: 'International' },
-  { code: 'ko',  label: '🇰🇷 Korean',     group: 'International' },
-  { code: 'it',  label: '🇮🇹 Italian',    group: 'International' },
-  { code: 'nl',  label: '🇳🇱 Dutch',      group: 'International' },
-  { code: 'tr',  label: '🇹🇷 Turkish',    group: 'International' },
-  { code: 'pl',  label: '🇵🇱 Polish',     group: 'International' },
-];
 
 // Larger uploaded files aren't shown in the textarea (rendering megabytes of text freezes the page)
 const PREVIEW_MAX_CHARS = 100000;
+const MAX_FILE_BYTES = 60 * 1024 * 1024;
+const ACCEPTED_EXTENSIONS = /\.(txt|json|csv)$/i;
+const PASTE_PREVIEW_DELAY_MS = 800;
+const PICKER_VISIBLE = 12;
+const SKIP = '__skip__';
+
+const TOO_LARGE_JSON =
+  'This Telegram export is too large to import in one go. Please export a shorter date range and try again.';
+const NOT_TELEGRAM_JSON =
+  "This .json file doesn't look like a Telegram chat export. In Telegram Desktop use Export chat history → JSON, or upload a .txt export instead.";
 
 const formatFileSize = (bytes) =>
-  bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${(bytes / 1024).toFixed(2)} KB`;
+  bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
-const progressMessage = (progress) => {
-  if (!progress) return 'Analyzing your conversation...';
-  if (progress.stage === 'upload') {
-    return progress.total > 1 ? `Uploading part ${progress.done + 1} of ${progress.total}...` : 'Uploading your chat...';
-  }
-  return progress.total > 0
-    ? `Analyzing ${progress.done.toLocaleString()} of ${progress.total.toLocaleString()} messages...`
-    : 'Analyzing your conversation...';
+const formatShortDate = (value) => {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleDateString();
 };
 
+const titleCase = (s) => String(s || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+
+const progressMessage = (progress) => {
+  if (!progress) return 'Starting the analysis… (the free server can take a few seconds to wake up)';
+  if (progress.stage === 'upload') {
+    return progress.total > 1 ? `Uploading part ${progress.done + 1} of ${progress.total}…` : 'Uploading your chat…';
+  }
+  return progress.total > 0
+    ? `Analyzing ${progress.done.toLocaleString()} of ${progress.total.toLocaleString()} messages…`
+    : 'Analyzing your conversation…';
+};
+
+const readFileAsText = (file) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(reader.error || new Error('read failed'));
+    reader.readAsText(file);
+  });
+
 const ChatImport = ({ onImportSuccess }) => {
+  const { user } = useAuth();
+  const fullName = user?.full_name || user?.name || '';
+
   const [chatContent, setChatContent] = useState('');
+  const [fileInfo, setFileInfo] = useState(null);
   const [formatType, setFormatType] = useState('');
-  const [userName, setUserName] = useState('');
-  const [language, setLanguage] = useState('');   // '' = auto-detect
+  const [language, setLanguage] = useState(''); // '' = auto-detect
+  const [preview, setPreview] = useState(null);
+  const [previewState, setPreviewState] = useState('idle'); // idle | loading | ready | invalid | unavailable
+  const [previewMessage, setPreviewMessage] = useState('');
+  const [selectedName, setSelectedName] = useState(''); // participant name, SKIP or ''
+  const [manualName, setManualName] = useState('');
+  const [showAllParticipants, setShowAllParticipants] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isReadingFile, setIsReadingFile] = useState(false);
   const [analysis, setAnalysis] = useState(null);
   const [error, setError] = useState(null);
-  const [fileInfo, setFileInfo] = useState(null);
   const [progress, setProgress] = useState(null);
 
-  const isLargeFile = fileInfo && chatContent.length > PREVIEW_MAX_CHARS;
+  const previewSeq = useRef(0);
+  const mountedRef = useRef(true);
+  const fileInputRef = useRef(null);
 
-  const handleFileUpload = (e) => {
-    const file = e.target.files[0];
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Find the participants ("Which one is you?") whenever the chat or format changes
+  useEffect(() => {
+    const seq = ++previewSeq.current;
+    const text = chatContent;
+
+    if (!text.trim()) {
+      setPreview(null);
+      setPreviewState('idle');
+      setPreviewMessage('');
+      return undefined;
+    }
+
+    const apply = (result) => {
+      const participants = (Array.isArray(result?.participants) ? result.participants : [])
+        .filter((p) => p && typeof p.name === 'string' && p.name.trim());
+      setPreview({ ...result, participants });
+      setPreviewState('ready');
+      setPreviewMessage('');
+      setSelectedName((current) => {
+        if (current === SKIP) return current;
+        if (current && participants.some((p) => p.name === current)) return current;
+        const suggested = participants.some((p) => p.name === result?.suggested_user) ? result.suggested_user : null;
+        return suggested || guessParticipant(participants, fullName) || '';
+      });
+    };
+
+    const fileName = fileInfo?.name || '';
+    if (isJsonChat(text, fileName)) {
+      if (text.length > CHAT_PART_CHARS) {
+        setPreview(null);
+        setPreviewState('invalid');
+        setPreviewMessage(TOO_LARGE_JSON);
+        return undefined;
+      }
+      const result = previewTelegramJson(text);
+      if (result) {
+        apply(result);
+      } else {
+        setPreview(null);
+        setPreviewState('invalid');
+        setPreviewMessage(NOT_TELEGRAM_JSON);
+      }
+      return undefined;
+    }
+
+    setPreviewState('loading');
+    const timer = setTimeout(async () => {
+      try {
+        const result = await analysisService.previewChat(text, formatType || null);
+        if (seq === previewSeq.current && mountedRef.current) apply(result);
+      } catch (err) {
+        if (seq !== previewSeq.current || !mountedRef.current) return;
+        setPreview(null);
+        if (err?.status === 400 || err?.status === 422) {
+          setPreviewState('invalid');
+          setPreviewMessage(
+            err.message ||
+              "We couldn't find any chat messages here. Upload a WhatsApp, Telegram or Discord export, or paste lines like “Name: message”."
+          );
+        } else {
+          // Preview not available (older server, network hiccup): the import still works with a typed name
+          setPreviewState('unavailable');
+          setPreviewMessage('');
+        }
+      }
+    }, fileInfo ? 0 : PASTE_PREVIEW_DELAY_MS);
+
+    return () => clearTimeout(timer);
+  }, [chatContent, formatType, fileInfo, fullName]);
+
+  const isLargeFile = !!fileInfo && chatContent.length > PREVIEW_MAX_CHARS;
+  const participants = preview?.participants || [];
+  const visibleParticipants = showAllParticipants ? participants : participants.slice(0, PICKER_VISIBLE);
+  const busy = isAnalyzing || isReadingFile;
+
+  const resetPreviewChoice = () => {
+    setSelectedName('');
+    setShowAllParticipants(false);
+  };
+
+  const handleFileUpload = async (e) => {
+    const input = e.target;
+    const file = input.files && input.files[0];
+    input.value = ''; // let the same file be chosen again later
     if (!file) return;
 
-    setFileInfo({
-      name: file.name,
-      size: formatFileSize(file.size)
-    });
+    setError(null);
+    if (/\.zip$/i.test(file.name)) {
+      setError('This is a .zip file. Please unzip it first and upload the .txt chat file inside it.');
+      return;
+    }
+    if (!ACCEPTED_EXTENSIONS.test(file.name)) {
+      setError('Please choose a .txt, .json or .csv chat export.');
+      return;
+    }
+    if (file.size === 0) {
+      setError('That file is empty.');
+      return;
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      setError(`That file is ${formatFileSize(file.size)}. Please export a shorter date range (max ${formatFileSize(MAX_FILE_BYTES)}).`);
+      return;
+    }
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      setChatContent(event.target.result);
-    };
-    reader.readAsText(file);
+    setIsReadingFile(true);
+    try {
+      const text = await readFileAsText(file);
+      if (!mountedRef.current) return;
+      if (!text.trim()) {
+        setError('That file has no readable text.');
+        return;
+      }
+      resetPreviewChoice();
+      setFileInfo({ name: file.name, size: formatFileSize(file.size) });
+      setChatContent(text);
+    } catch {
+      if (mountedRef.current) setError("Couldn't read that file. Please try again or paste the chat instead.");
+    } finally {
+      if (mountedRef.current) setIsReadingFile(false);
+    }
   };
 
   const handleTextInput = (e) => {
     setChatContent(e.target.value);
-    setFileInfo(null);
+    if (fileInfo) {
+      setFileInfo(null);
+      resetPreviewChoice();
+    }
   };
 
   const handleAnalyze = async (e) => {
     e.preventDefault();
-    
+    if (busy) return;
+
     if (!chatContent.trim()) {
-      setError('Please provide chat content');
+      setError('Please choose a chat export file or paste a conversation first.');
       return;
     }
+    if (previewState === 'invalid') {
+      setError(previewMessage || "We couldn't read any messages from this chat.");
+      return;
+    }
+
+    const usePicker = previewState === 'ready' && participants.length > 0;
+    const currentUserName = usePicker
+      ? (selectedName && selectedName !== SKIP ? selectedName : null)
+      : (manualName.trim() || null);
 
     setIsAnalyzing(true);
     setError(null);
@@ -97,52 +240,51 @@ const ChatImport = ({ onImportSuccess }) => {
 
     try {
       // Uploaded in parts and analyzed in the background, so chats of any size work
-      const result = await analysisService.importChatInParts(chatContent, {
-        format_type: formatType || null,
-        current_user_name: userName.trim() || null,
-        language: language || null,          // null = auto-detect
-      }, setProgress);
-
+      const result = await analysisService.importChatInParts(
+        chatContent,
+        {
+          format_type: formatType || null,
+          current_user_name: currentUserName,
+          language: language || null, // null = auto-detect
+        },
+        (p) => {
+          if (mountedRef.current) setProgress(p);
+        },
+        { fileName: fileInfo?.name || '' }
+      );
+      if (!mountedRef.current) return;
       setAnalysis(result);
-      
-      // Notify parent component to refresh chat history
-      if (onImportSuccess) {
-        setTimeout(() => {
-          onImportSuccess();
-        }, 500);
-      }
+      if (onImportSuccess) onImportSuccess(result);
     } catch (err) {
-      setError(err.message || 'Failed to analyze chat');
+      if (mountedRef.current) setError(err?.message || 'Chat analysis failed. Please try again.');
     } finally {
-      setIsAnalyzing(false);
+      if (mountedRef.current) setIsAnalyzing(false);
     }
   };
 
   const handleClear = () => {
+    previewSeq.current += 1;
     setChatContent('');
     setFormatType('');
-    setUserName('');
     setLanguage('');
+    setManualName('');
     setFileInfo(null);
     setAnalysis(null);
     setError(null);
+    setProgress(null);
+    resetPreviewChoice();
+    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  const formatNumber = (num) => {
-    return num?.toLocaleString() || 0;
-  };
-
-  const formatDuration = (minutes) => {
-    if (minutes < 60) return `${Math.round(minutes)} min`;
-    if (minutes < 1440) return `${(minutes / 60).toFixed(1)} hrs`;
-    return `${(minutes / 1440).toFixed(1)} days`;
-  };
+  const analyzeDisabled = !chatContent.trim() || busy || previewState === 'invalid' || previewState === 'loading';
+  const dateStart = formatShortDate(preview?.date_range?.start);
+  const dateEnd = formatShortDate(preview?.date_range?.end);
 
   return (
     <div className="chat-import">
       <div className="import-header">
         <h2>Import Chat History</h2>
-        <p>Analyze your conversations from WhatsApp, Telegram, Discord, and more!</p>
+        <p>Analyze conversations exported from WhatsApp, Telegram or Discord — or paste them below.</p>
       </div>
 
       {!analysis && (
@@ -151,22 +293,26 @@ const ChatImport = ({ onImportSuccess }) => {
             <div className="upload-section">
               <label className="file-upload-label">
                 <input
+                  ref={fileInputRef}
                   type="file"
-                  accept=".txt,.csv,.log"
+                  accept=".txt,.json,.csv,text/plain,application/json,text/csv"
                   onChange={handleFileUpload}
-                  disabled={isAnalyzing}
+                  disabled={busy}
                 />
                 <span className="upload-button">
-                  📁 Choose Chat Export File
+                  {isReadingFile ? '⏳ Reading file…' : '📁 Choose Chat Export File'}
                 </span>
               </label>
-              
+
               {fileInfo && (
                 <div className="file-info">
                   <span>✓ {fileInfo.name}</span>
                   <span className="file-size">{fileInfo.size}</span>
                 </div>
               )}
+              <p className="preview-meta">
+                WhatsApp: Chat → More → Export chat → Without media (.txt). Telegram Desktop: Export chat history → JSON.
+              </p>
             </div>
 
             <div className="divider">
@@ -174,47 +320,105 @@ const ChatImport = ({ onImportSuccess }) => {
             </div>
 
             <div className="input-group">
-              <label>Paste Chat Content:</label>
+              <label htmlFor="chat-paste">Paste chat content:</label>
               <textarea
+                id="chat-paste"
                 value={isLargeFile ? '' : chatContent}
                 onChange={handleTextInput}
-                placeholder={isLargeFile ? `${fileInfo.name} is loaded (too large to preview). Type or paste here to use text instead.` : `Paste your chat history here...
+                placeholder={isLargeFile
+                  ? `${fileInfo.name} is loaded (too large to preview). Type or paste here to use text instead.`
+                  : `Paste your chat history here...
 
 Examples:
-• WhatsApp: 12/31/2023, 10:30 PM - John: Hello!
-• Telegram: 31.12.2023 22:30 - Jane: Hi there!
-• Generic: John: Hello! / Jane: Hi!`}
-                rows={12}
-                disabled={isAnalyzing}
+• WhatsApp: 12/31/23, 10:30 PM - John: Hello!
+• Telegram: [31.12.2023 22:30] Jane: Hi there!
+• Generic: John: Hello!`}
+                rows={10}
+                disabled={busy}
               />
               <div className="char-count">{chatContent.length.toLocaleString()} characters</div>
             </div>
 
+            {previewState === 'loading' && <p className="preview-status">🔎 Reading the participants…</p>}
+            {previewState === 'invalid' && <p className="preview-status error" role="alert">⚠️ {previewMessage}</p>}
+
+            {previewState === 'ready' && participants.length > 0 && (
+              <div className="participant-picker" role="radiogroup" aria-labelledby="picker-title">
+                <h4 id="picker-title">Which one is you?</h4>
+                <p className="picker-hint">
+                  Your messages are added to your mood dashboard. Choose “skip” to analyze the chat without tracking anyone.
+                </p>
+                <div className="picker-options">
+                  {visibleParticipants.map((p) => (
+                    <label key={p.name} className={`picker-option ${selectedName === p.name ? 'selected' : ''}`}>
+                      <input
+                        type="radio"
+                        name="chat-you"
+                        value={p.name}
+                        checked={selectedName === p.name}
+                        onChange={() => setSelectedName(p.name)}
+                        disabled={busy}
+                      />
+                      <span className="picker-name">{p.name}</span>
+                      {typeof p.message_count === 'number' && <small>{p.message_count.toLocaleString()} msgs</small>}
+                    </label>
+                  ))}
+                  <label className={`picker-option skip ${selectedName === SKIP ? 'selected' : ''}`}>
+                    <input
+                      type="radio"
+                      name="chat-you"
+                      value={SKIP}
+                      checked={selectedName === SKIP}
+                      onChange={() => setSelectedName(SKIP)}
+                      disabled={busy}
+                    />
+                    <span className="picker-name">I&apos;m not in this chat / skip</span>
+                  </label>
+                </div>
+                {participants.length > PICKER_VISIBLE && (
+                  <button
+                    type="button"
+                    className="clear-button"
+                    style={{ marginTop: 10 }}
+                    onClick={() => setShowAllParticipants((v) => !v)}
+                  >
+                    {showAllParticipants ? 'Show fewer' : `Show all ${participants.length} participants`}
+                  </button>
+                )}
+                <p className="preview-meta">
+                  {preview.format_detected && <>Detected: {titleCase(preview.format_detected)} · </>}
+                  {typeof preview.total_messages === 'number' && <>{preview.total_messages.toLocaleString()} messages found{fileInfo && chatContent.length > 300000 ? ' in the first part' : ''}</>}
+                  {dateStart && <> · {dateStart} → {dateEnd || dateStart}</>}
+                </p>
+              </div>
+            )}
+
             <div className="options-row">
               <div className="input-group small">
-                <label>Chat Format (optional):</label>
+                <label htmlFor="chat-format">Chat format</label>
                 <select
+                  id="chat-format"
                   value={formatType}
                   onChange={(e) => setFormatType(e.target.value)}
-                  disabled={isAnalyzing}
+                  disabled={busy}
                 >
                   <option value="">Auto-detect</option>
                   <option value="whatsapp">WhatsApp</option>
                   <option value="telegram">Telegram</option>
                   <option value="discord">Discord</option>
-                  <option value="imessage">iMessage</option>
-                  <option value="generic">Generic</option>
+                  <option value="generic">Generic (Name: message)</option>
                 </select>
               </div>
 
               <div className="input-group small">
-                <label>Language (optional):</label>
+                <label htmlFor="chat-language">Language</label>
                 <select
+                  id="chat-language"
                   value={language}
                   onChange={(e) => setLanguage(e.target.value)}
-                  disabled={isAnalyzing}
+                  disabled={busy}
                 >
-                  {LANGUAGE_OPTIONS.map(opt => (
+                  {LANGUAGE_OPTIONS.map((opt) => (
                     <option key={opt.code} value={opt.code}>
                       {opt.label}
                     </option>
@@ -222,41 +426,37 @@ Examples:
                 </select>
               </div>
 
-              <div className="input-group small">
-                <label>Your Name (optional):</label>
-                <input
-                  type="text"
-                  value={userName}
-                  onChange={(e) => setUserName(e.target.value)}
-                  placeholder="Your name in chat"
-                  disabled={isAnalyzing}
-                />
-              </div>
+              {previewState === 'unavailable' && (
+                <div className="input-group small">
+                  <label htmlFor="chat-your-name">Your name in the chat (optional)</label>
+                  <input
+                    id="chat-your-name"
+                    type="text"
+                    value={manualName}
+                    onChange={(e) => setManualName(e.target.value)}
+                    placeholder="Exactly as it appears in the chat"
+                    maxLength={100}
+                    disabled={busy}
+                  />
+                </div>
+              )}
             </div>
 
             <div className="form-actions">
-              <button
-                type="submit"
-                disabled={!chatContent.trim() || isAnalyzing}
-                className="analyze-button"
-              >
+              <button type="button" onClick={handleClear} className="clear-button" disabled={busy}>
+                Clear
+              </button>
+              <button type="submit" disabled={analyzeDisabled} className="analyze-button">
                 {isAnalyzing ? (
                   <>
                     <div className="button-spinner"></div>
-                    Analyzing...
+                    Analyzing…
                   </>
+                ) : previewState === 'loading' ? (
+                  'Reading chat…'
                 ) : (
                   '🔍 Analyze Chat'
                 )}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleClear}
-                className="clear-button"
-                disabled={isAnalyzing}
-              >
-                Clear
               </button>
             </div>
           </form>
@@ -269,332 +469,17 @@ Examples:
         </div>
       )}
 
-      {error && (
-        <ErrorMessage
-          message="Analysis Failed"
-          details={error}
-          onClose={() => setError(null)}
-        />
-      )}
+      {error && <ErrorAlert error={error} onClose={() => setError(null)} />}
 
       {analysis && (
         <div className="chat-analysis-results">
           <div className="results-header">
             <h3>📊 Chat Analysis Results</h3>
-            <button onClick={handleClear} className="new-analysis-btn">
+            <button type="button" onClick={handleClear} className="new-analysis-btn">
               ➕ New Analysis
             </button>
           </div>
-
-          {/* Format Detection */}
-          <div className="info-badge">
-            Detected Format: <strong>{analysis.format_detected}</strong> | 
-            Messages Analyzed: <strong>{formatNumber(analysis.total_messages_analyzed)}</strong>
-          </div>
-
-          {/* Language Info */}
-          {analysis.language_info && (
-            <div className="info-badge language-badge">
-              🌐 Language: <strong>
-                {analysis.language_info.native_name || analysis.language_info.language_name}
-                {analysis.language_info.detected_language !== 'en' && analysis.language_info.detected_language !== 'hinglish'
-                  ? ` (${analysis.language_info.language_name})`
-                  : ''}
-              </strong>
-              {analysis.language_info.region === 'indian' && (
-                <span className="language-tag indian"> 🇮🇳 Indian</span>
-              )}
-              {analysis.language_info.detected_language === 'hinglish' && (
-                <span className="language-tag hinglish"> 💬 Hinglish Supported</span>
-              )}
-            </div>
-          )}
-
-          {/* Conversation Period */}
-          {analysis.conversation_period && (
-            <div className="result-card">
-              <h4>📅 Conversation Period</h4>
-              <div className="period-info">
-                <div>
-                  <strong>Duration:</strong> {analysis.conversation_period.duration_days} days
-                </div>
-                <div className="date-range">
-                  {new Date(analysis.conversation_period.start).toLocaleDateString()} → 
-                  {new Date(analysis.conversation_period.end).toLocaleDateString()}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Participants */}
-          {analysis.participants && Object.keys(analysis.participants).length > 0 && (
-            <div className="result-card">
-              <h4>👥 Participants</h4>
-              <div className="participants-list">
-                {Object.values(analysis.participants).map((p, idx) => (
-                  <div key={idx} className="participant-item">
-                    <span className={`participant-badge ${p.role}`}>
-                      {p.role === 'you' ? '👤 You' : '👤 Other'}
-                    </span>
-                    <strong>{p.name}</strong>
-                    <span className="msg-count">{formatNumber(p.message_count)} messages</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Basic Stats */}
-          {analysis.basic_stats && (
-            <div className="result-card">
-              <h4>📈 Basic Statistics</h4>
-              <div className="stats-grid">
-                <div className="stat-item">
-                  <div className="stat-value">{formatNumber(analysis.basic_stats.total_messages)}</div>
-                  <div className="stat-label">Total Messages</div>
-                </div>
-                <div className="stat-item">
-                  <div className="stat-value">{analysis.basic_stats.average_message_length}</div>
-                  <div className="stat-label">Avg Length (chars)</div>
-                </div>
-                <div className="stat-item">
-                  <div className="stat-value">{analysis.basic_stats.longest_message?.length || 0}</div>
-                  <div className="stat-label">Longest Message</div>
-                </div>
-              </div>
-
-              {analysis.basic_stats.messages_per_participant && (
-                <div className="message-distribution">
-                  <h5>Messages per Participant:</h5>
-                  {Object.entries(analysis.basic_stats.messages_per_participant).map(([name, count]) => (
-                    <div key={name} className="distribution-bar">
-                      <span className="name">{name}</span>
-                      <div className="bar-container">
-                        <div 
-                          className="bar-fill"
-                          style={{ 
-                            width: `${(count / analysis.basic_stats.total_messages) * 100}%`
-                          }}
-                        />
-                      </div>
-                      <span className="count">{formatNumber(count)}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Messaging Patterns */}
-          {analysis.messaging_patterns && (
-            <div className="result-card">
-              <h4>⏰ Messaging Patterns</h4>
-              
-              {analysis.messaging_patterns.most_active_hours && (
-                <div className="pattern-section">
-                  <h5>Most Active Hours:</h5>
-                  <div className="hours-list">
-                    {analysis.messaging_patterns.most_active_hours.slice(0, 5).map((h, idx) => (
-                      <span key={idx} className="hour-badge">
-                        🕐 {h.hour} ({h.count} msgs)
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {analysis.messaging_patterns.day_of_week_distribution && (
-                <div className="pattern-section">
-                  <h5>Day of Week Activity:</h5>
-                  <div className="day-bars">
-                    {Object.entries(analysis.messaging_patterns.day_of_week_distribution)
-                      .sort((a, b) => b[1] - a[1])
-                      .map(([day, count]) => (
-                        <div key={day} className="day-bar">
-                          <span className="day-name">{day}</span>
-                          <div className="bar-container">
-                            <div 
-                              className="bar-fill"
-                              style={{ width: `${(count / analysis.basic_stats.total_messages) * 100}%` }}
-                            />
-                          </div>
-                          <span className="count">{count}</span>
-                        </div>
-                      ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Engagement Metrics */}
-          {analysis.engagement_metrics && (
-            <div className="result-card">
-              <h4>💬 Engagement Metrics</h4>
-              
-              {analysis.engagement_metrics.response_time_analysis && (
-                <div className="engagement-section">
-                  <h5>Response Times:</h5>
-                  {Object.entries(analysis.engagement_metrics.response_time_analysis).map(([name, times]) => (
-                    <div key={name} className="response-item">
-                      <strong>{name}:</strong>
-                      <span>Avg: {formatDuration(times.average_minutes)}</span>
-                      <span>Fastest: {formatDuration(times.fastest_minutes)}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {analysis.engagement_metrics.conversation_initiations && (
-                <div className="engagement-section">
-                  <h5>Conversation Initiations:</h5>
-                  <div className="initiation-bars">
-                    {Object.entries(analysis.engagement_metrics.conversation_initiations).map(([name, count]) => {
-                      const total = Object.values(analysis.engagement_metrics.conversation_initiations).reduce((a, b) => a + b, 0);
-                      return (
-                        <div key={name} className="initiation-bar">
-                          <span>{name}</span>
-                          <div className="bar-container">
-                            <div className="bar-fill" style={{ width: `${(count / total) * 100}%` }} />
-                          </div>
-                          <span>{count} times</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {analysis.engagement_metrics.back_and_forth_metrics && (
-                <div className="engagement-section">
-                  <h5>Back-and-Forth:</h5>
-                  <div className="metric-row">
-                    <span>Total Exchanges: {analysis.engagement_metrics.back_and_forth_metrics.total_exchanges}</span>
-                    <span>Avg Length: {analysis.engagement_metrics.back_and_forth_metrics.average_exchange_length} messages</span>
-                    <span>Longest: {analysis.engagement_metrics.back_and_forth_metrics.longest_exchange} messages</span>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Sentiment Analysis */}
-          {analysis.sentiment_analysis && (
-            <div className="result-card">
-              <h4>😊 Sentiment Analysis</h4>
-              {Object.entries(analysis.sentiment_analysis).map(([name, sentiment]) => (
-                <div key={name} className="sentiment-section">
-                  <h5>{name}:</h5>
-                  <div className="sentiment-bars">
-                    <div className="sentiment-bar positive">
-                      <span>Positive</span>
-                      <div className="bar-container">
-                        <div 
-                          className="bar-fill positive"
-                          style={{ width: `${sentiment.positive_ratio * 100}%` }}
-                        />
-                      </div>
-                      <span>{(sentiment.positive_ratio * 100).toFixed(1)}%</span>
-                    </div>
-                    <div className="sentiment-bar neutral">
-                      <span>Neutral</span>
-                      <div className="bar-container">
-                        <div 
-                          className="bar-fill neutral"
-                          style={{ width: `${sentiment.neutral_ratio * 100}%` }}
-                        />
-                      </div>
-                      <span>{(sentiment.neutral_ratio * 100).toFixed(1)}%</span>
-                    </div>
-                    <div className="sentiment-bar negative">
-                      <span>Negative</span>
-                      <div className="bar-container">
-                        <div 
-                          className="bar-fill negative"
-                          style={{ width: `${sentiment.negative_ratio * 100}%` }}
-                        />
-                      </div>
-                      <span>{(sentiment.negative_ratio * 100).toFixed(1)}%</span>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Emoji Stats */}
-          {analysis.emoji_stats && Object.keys(analysis.emoji_stats).length > 0 && (
-            <div className="result-card">
-              <h4>😀 Emoji Usage</h4>
-              {Object.entries(analysis.emoji_stats).map(([name, stats]) => (
-                <div key={name} className="emoji-section">
-                  <h5>{name}:</h5>
-                  <div className="emoji-stats">
-                    <span>{stats.total_emojis} total emojis</span>
-                    <span>{stats.emojis_per_message} per message</span>
-                  </div>
-                  {stats.most_used_emojis && stats.most_used_emojis.length > 0 && (
-                    <div className="emoji-list">
-                      {stats.most_used_emojis.slice(0, 10).map((e, idx) => (
-                        <span key={idx} className="emoji-item">
-                          {e.emoji} <small>×{e.count}</small>
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Red Flags */}
-          {analysis.red_flags && (
-            <div className={`result-card red-flags ${analysis.red_flags.overall_health}`}>
-              <h4>🚩 Communication Health</h4>
-              <div className={`health-badge ${analysis.red_flags.overall_health}`}>
-                Overall: {analysis.red_flags.overall_health.toUpperCase()}
-              </div>
-
-              {analysis.red_flags.red_flags && analysis.red_flags.red_flags.length > 0 && (
-                <div className="flags-section">
-                  <h5>⚠️ Red Flags ({analysis.red_flags.total_red_flags}):</h5>
-                  {analysis.red_flags.red_flags.map((flag, idx) => (
-                    <div key={idx} className={`flag-item ${flag.severity}`}>
-                      <div className="flag-header">
-                        <span className="flag-type">{flag.type.replace(/_/g, ' ')}</span>
-                        <span className={`severity-badge ${flag.severity}`}>{flag.severity}</span>
-                      </div>
-                      <p className="flag-description">{flag.description}</p>
-                      <p className="flag-suggestion">💡 {flag.suggestion}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {analysis.red_flags.warnings && analysis.red_flags.warnings.length > 0 && (
-                <div className="flags-section">
-                  <h5>⚡ Warnings ({analysis.red_flags.total_warnings}):</h5>
-                  {analysis.red_flags.warnings.map((warning, idx) => (
-                    <div key={idx} className={`flag-item ${warning.severity}`}>
-                      <div className="flag-header">
-                        <span className="flag-type">{warning.type.replace(/_/g, ' ')}</span>
-                        <span className={`severity-badge ${warning.severity}`}>{warning.severity}</span>
-                      </div>
-                      <p className="flag-description">{warning.description}</p>
-                      <p className="flag-suggestion">💡 {warning.suggestion}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {analysis.red_flags.total_red_flags === 0 && analysis.red_flags.total_warnings === 0 && (
-                <div className="no-flags">
-                  <p>✅ No significant issues detected in your conversation patterns!</p>
-                  <p>Your communication appears healthy and balanced.</p>
-                </div>
-              )}
-            </div>
-          )}
+          <ChatAnalysisResults analysis={analysis} />
         </div>
       )}
     </div>

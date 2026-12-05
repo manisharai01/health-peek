@@ -14,8 +14,8 @@ const ConfirmDialog = ({
   if (!isOpen) return null;
 
   return (
-    <div className="confirm-overlay">
-      <div className="confirm-dialog">
+    <div className="confirm-overlay" onClick={onCancel}>
+      <div className="confirm-dialog" role="alertdialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <div className="confirm-header">
           <h3 className="confirm-title">{title}</h3>
         </div>
@@ -25,15 +25,18 @@ const ConfirmDialog = ({
         </div>
         
         <div className="confirm-actions">
-          <button 
+          <button
+            type="button"
             className="confirm-button cancel"
             onClick={onCancel}
           >
             {cancelText}
           </button>
-          <button 
+          <button
+            type="button"
             className={`confirm-button confirm ${type}`}
             onClick={onConfirm}
+            autoFocus
           >
             {confirmText}
           </button>
