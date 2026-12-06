@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from app.core.config import settings
 from app.core.database import get_database
-from app.core.security import get_current_user
+from app.core.security import get_current_user, get_optional_user_id
 from app.data.blog_data import get_all_blogs, get_blog_by_id, get_blogs_by_category, get_blogs_by_tag
 from app.services.rss_service import fetch_mental_health_rss
 from app.services.user_service import normalize_email
@@ -140,14 +140,14 @@ async def get_rss_articles():
 
 
 @router.get("/admin-posts")
-async def list_admin_blogs():
-    """List admin-posted blogs from MongoDB (newest first)."""
+async def list_admin_blogs(user_id: Optional[str] = Depends(get_optional_user_id)):
+    """List admin-posted blogs from MongoDB (newest first); `liked` is set for a signed-in reader."""
     try:
         db = get_database()
         blogs = []
-        cursor = db.blog_posts.find({}, {"liked_by": 0}).sort("created_at", -1).limit(LIST_LIMIT)
+        cursor = db.blog_posts.find({}).sort("created_at", -1).limit(LIST_LIMIT)
         async for doc in cursor:
-            blogs.append(_serialize_blog(doc))
+            blogs.append(_serialize_blog(doc, user_id))
         return {"success": True, "count": len(blogs), "blogs": blogs}
     except Exception as e:
         logger.error(f"Error listing admin blogs: {e}")
@@ -155,17 +155,17 @@ async def list_admin_blogs():
 
 
 @router.get("/admin-posts/{blog_id}")
-async def get_admin_blog(blog_id: str):
-    """Get a single admin blog post by ID."""
+async def get_admin_blog(blog_id: str, user_id: Optional[str] = Depends(get_optional_user_id)):
+    """Get a single admin blog post by ID; `liked` is set for a signed-in reader."""
     oid = _object_id(blog_id)
     try:
-        doc = await get_database().blog_posts.find_one({"_id": oid}, {"liked_by": 0})
+        doc = await get_database().blog_posts.find_one({"_id": oid})
     except Exception as e:
         logger.error(f"Error fetching admin blog {blog_id}: {e}")
         raise HTTPException(status_code=500, detail="Failed to fetch blog")
     if not doc:
         raise HTTPException(status_code=404, detail="Blog not found")
-    return {"success": True, "blog": _serialize_blog(doc)}
+    return {"success": True, "blog": _serialize_blog(doc, user_id)}
 
 
 @router.post("/admin-posts")
@@ -234,8 +234,8 @@ async def update_blog(
     result = await db.blog_posts.update_one({"_id": oid}, {"$set": update_data})
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Blog not found")
-    doc = await db.blog_posts.find_one({"_id": oid}, {"liked_by": 0})
-    return {"success": True, "message": "Blog updated", "blog": _serialize_blog(doc)}
+    doc = await db.blog_posts.find_one({"_id": oid})
+    return {"success": True, "message": "Blog updated", "blog": _serialize_blog(doc, current_user["user_id"])}
 
 
 @router.delete("/admin-posts/{blog_id}")
@@ -305,8 +305,9 @@ async def get_blog(blog_id: str) -> Dict:
     return {"success": True, "blog": blog}
 
 
-def _serialize_blog(doc: dict) -> dict:
-    """Convert a MongoDB blog document to a JSON-safe dict (no author e-mail or liker IDs)."""
+def _serialize_blog(doc: dict, user_id: Optional[str] = None) -> dict:
+    """Convert a MongoDB blog document to a JSON-safe dict (no author e-mail or liker IDs).
+    `liked` says whether the given reader has liked it (False when anonymous)."""
     created = doc.get("created_at") or utcnow()
     updated = doc.get("updated_at") or created
     return {
@@ -319,6 +320,7 @@ def _serialize_blog(doc: dict) -> dict:
         "cover_image": doc.get("cover_image"),
         "author_name": doc.get("author_name") or "Health Peek Team",
         "likes": doc.get("likes", 0),
+        "liked": bool(user_id) and user_id in (doc.get("liked_by") or []),
         "created_at": utc_iso(created),
         "updated_at": utc_iso(updated),
     }

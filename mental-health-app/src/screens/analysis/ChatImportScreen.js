@@ -501,7 +501,7 @@ export default function ChatImportScreen({ navigation, route }) {
                 {opt.label}
               </Text>
               {opt.count != null && (
-                <Text style={styles.participantCount}>{formatNumber(opt.count)} msgs</Text>
+                <Text style={styles.participantCount}>{formatNumber(opt.count)} {opt.count === 1 ? 'msg' : 'msgs'}</Text>
               )}
             </TouchableOpacity>
           );
@@ -571,7 +571,7 @@ export default function ChatImportScreen({ navigation, route }) {
             <Text style={styles.formatPillText}>{chatFormatLabel(preview.format_detected)}</Text>
           </View>
           <Text style={styles.summaryText}>
-            {formatNumber(preview.total_messages || 0)} messages{partial ? ' in the first part' : ''}
+            {formatNumber(preview.total_messages || 0)} {preview.total_messages === 1 ? 'message' : 'messages'}{partial ? ' in the first part' : ''}
           </Text>
         </View>
         {start && end && (

@@ -360,15 +360,10 @@
     font-size: 20px;
   }
 
+  /* Back button and the two icon buttons fit on one row even on small phones */
   .blog-header {
-    flex-direction: column;
-    gap: 15px;
-    align-items: flex-start;
-  }
-
-  .blog-actions {
-    width: 100%;
-    justify-content: flex-end;
+    gap: 12px;
+    margin-bottom: 20px;
   }
 }
 

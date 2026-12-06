@@ -23,6 +23,7 @@ import matplotlib
 matplotlib.use("Agg")  # Non-interactive backend
 import matplotlib.dates as mdates  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
+from matplotlib.ticker import MaxNLocator  # noqa: E402
 from PIL import Image as PILImage  # noqa: E402
 from reportlab.lib import colors  # noqa: E402
 from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY  # noqa: E402
@@ -101,6 +102,11 @@ def _fmt_date(dt: Optional[datetime]) -> str:
 
 def _pct(part: int, total: int) -> float:
     return (part / total * 100.0) if total else 0.0
+
+
+def _count(n: int, noun: str) -> str:
+    """'1 message', '3 messages'."""
+    return f"{n} {noun}{'' if n == 1 else 's'}"
 
 
 def _fig_to_buffer(fig: Figure) -> io.BytesIO:
@@ -263,6 +269,7 @@ class MentalHealthReportGenerator:
                         f"{value / total * 100:.0f}%", va="center", fontsize=9)
             ax.set_xlim(0, max(values) * 1.15)
             ax.set_xlabel("Messages", fontsize=10)
+            ax.xaxis.set_major_locator(MaxNLocator(integer=True))
             ax.set_title("Emotion Distribution (strongest emotion per message)", fontsize=12, fontweight="bold")
             ax.grid(True, axis="x", alpha=0.3)
             fig.tight_layout()
@@ -296,6 +303,7 @@ class MentalHealthReportGenerator:
                 ax.set_xlim(x[0] - timedelta(days=2), x[0] + timedelta(days=2))
             ax.set_xlabel("Week starting" if weekly else "Date", fontsize=10)
             ax.set_ylabel("Messages analysed", fontsize=10)
+            ax.yaxis.set_major_locator(MaxNLocator(integer=True))
             ax.set_title("Weekly Analysis Activity" if weekly else "Daily Analysis Activity",
                          fontsize=12, fontweight="bold")
             ax.grid(True, alpha=0.3, axis="y")
@@ -421,7 +429,7 @@ class MentalHealthReportGenerator:
         if emotional_messages:
             emotion, count = stats["emotion_counts"].most_common(1)[0]
             if count >= 3 and count > emotional_messages * 0.4:
-                stats["patterns"].append(f"Most frequent emotion: {emotion} ({count} messages)")
+                stats["patterns"].append(f"Most frequent emotion: {emotion} ({_count(count, 'message')})")
         if stats["trend"] == "improving":
             stats["patterns"].append("Mood improved over the period")
         elif stats["trend"] == "declining":
@@ -435,7 +443,7 @@ class MentalHealthReportGenerator:
         label = TIME_RANGE_LABELS.get(user_info.get("time_range") or "", "Selected period")
         rng = stats["date_range"]
         if rng["start"]:
-            return f"{label}: {_fmt_date(rng['start'])} to {_fmt_date(rng['end'])} ({rng['days']} days)"
+            return f"{label}: {_fmt_date(rng['start'])} to {_fmt_date(rng['end'])} ({_count(rng['days'], 'day')})"
         return label
 
     def _sources_text(self, stats: Dict) -> str:
@@ -575,7 +583,7 @@ class MentalHealthReportGenerator:
         }.get(stats["trend"], "")
         top = ", ".join(e for e, _ in stats["emotion_counts"].most_common(3))
         glance = (
-            f"Across {total} messages, {_pct(dist['positive'], total):.0f}% were positive, "
+            f"Across {_count(total, 'message')}, {_pct(dist['positive'], total):.0f}% were positive, "
             f"{_pct(dist['neutral'], total):.0f}% neutral and {_pct(dist['negative'], total):.0f}% negative. "
             f"Your average mood score was {stats['average_score']:+.2f} on a scale from -1 (very negative) "
             f"to +1 (very positive). {trend_text}"
@@ -686,7 +694,7 @@ class MentalHealthReportGenerator:
         story.append(Paragraph("Clinical Observations", self.styles["SectionHeader"]))
         story.append(Paragraph("<b>Mood Assessment:</b>", self.styles["Normal"]))
         story.append(Paragraph(
-            f"Analysis of {total} communication samples shows positive affect in {pos_pct:.1f}% of samples, "
+            f"Analysis of {_count(total, 'communication sample')} shows positive affect in {pos_pct:.1f}% of samples, "
             f"neutral affect in {neu_pct:.1f}% and negative affect in {neg_pct:.1f}%. Mean polarity score: "
             f"{stats['average_score']:+.2f} (range -1 to +1). Mean classifier confidence: "
             f"{stats['average_confidence'] * 100:.1f}%. Trend over the period: "
@@ -704,7 +712,7 @@ class MentalHealthReportGenerator:
             top_emotions = stats["emotion_counts"].most_common(5)
             story.append(Paragraph(
                 "Predominant emotional expressions: " + ", ".join(
-                    f"{_esc(emotion)} ({count} instances)" for emotion, count in top_emotions),
+                    f"{_esc(emotion)} ({_count(count, 'instance')})" for emotion, count in top_emotions),
                 self.styles["Clinical"],
             ))
             emotion_chart = self._create_emotion_distribution_chart(analyses)
@@ -834,7 +842,7 @@ class MentalHealthReportGenerator:
         rng = stats["date_range"]
         stats_data = [
             ["Total analyses", str(total)],
-            ["Date range", f"{_fmt_date(rng['start'])} to {_fmt_date(rng['end'])} ({rng['days']} days)"
+            ["Date range", f"{_fmt_date(rng['start'])} to {_fmt_date(rng['end'])} ({_count(rng['days'], 'day')})"
              if rng["start"] else "N/A"],
             ["Positive messages", f"{dist['positive']} ({_pct(dist['positive'], total):.1f}%)"],
             ["Neutral messages", f"{dist['neutral']} ({_pct(dist['neutral'], total):.1f}%)"],
@@ -866,7 +874,8 @@ class MentalHealthReportGenerator:
             emotional_messages = sum(stats["emotion_counts"].values())
             for emotion, count in stats["emotion_counts"].most_common(8):
                 story.append(Paragraph(
-                    f"&bull; {_esc(emotion.capitalize())}: {count} messages ({_pct(count, emotional_messages):.0f}%)",
+                    f"&bull; {_esc(emotion.capitalize())}: {_count(count, 'message')} "
+                    f"({_pct(count, emotional_messages):.0f}%)",
                     self.styles["Normal"],
                 ))
 

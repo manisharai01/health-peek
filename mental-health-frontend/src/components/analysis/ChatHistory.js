@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { analysisService } from '../../services';
 import { ErrorAlert, LoadingSpinner, ConfirmDialog } from '../common';
-import ChatAnalysisResults, { HEALTH_COLORS, normalizeHealth, healthLabel } from './ChatAnalysisResults';
+import ChatAnalysisResults, { HEALTH_COLORS, chatFormatName, normalizeHealth, healthLabel } from './ChatAnalysisResults';
 import './ChatHistory.css';
 
 const ALL_LIMIT = 100;
@@ -14,7 +14,6 @@ const formatDate = (value) => {
 };
 
 const formatNumber = (value) => (typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString() : '0');
-const titleCase = (s) => String(s || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 
 const ChatHistory = ({ maxItems = 3, refreshTrigger = 0 }) => {
   const [chatHistory, setChatHistory] = useState([]);
@@ -113,7 +112,7 @@ const ChatHistory = ({ maxItems = 3, refreshTrigger = 0 }) => {
                   title="View the full analysis"
                 >
                   <div className="chat-history-header">
-                    <span className="chat-format-badge">{titleCase(chat.format_detected || analysis.format_detected || 'chat')}</span>
+                    <span className="chat-format-badge">{chatFormatName(chat.format_detected || analysis.format_detected || 'chat')}</span>
                     <span className="chat-messages-count">{formatNumber(chat.total_messages)} messages</span>
                     {health && (
                       <span className="chat-health-badge" style={{ backgroundColor: HEALTH_COLORS[health] }}>
@@ -126,7 +125,10 @@ const ChatHistory = ({ maxItems = 3, refreshTrigger = 0 }) => {
                   <div className="chat-history-meta">
                     <span className="chat-timestamp">{formatDate(chat.created_at)}</span>
                     {typeof analysis.conversation_period?.duration_days === 'number' && (
-                      <span className="chat-duration">{formatNumber(analysis.conversation_period.duration_days)} days</span>
+                      <span className="chat-duration">
+                        {formatNumber(analysis.conversation_period.duration_days)}{' '}
+                        {analysis.conversation_period.duration_days === 1 ? 'day' : 'days'}
+                      </span>
                     )}
                     {analysis.summary?.your_name && (
                       <span className="chat-duration">You: {analysis.summary.your_name}</span>

@@ -1,14 +1,10 @@
-import { Platform } from 'react-native';
-
 const PROD_API_URL = 'https://health-peek-2.onrender.com';
 
 // Development: the backend runs on your computer at port 8000.
 // Android (emulator or USB device): run `adb reverse tcp:8000 tcp:8000` once per
 // connection so that "localhost" on the device reaches your computer.
 // iOS simulator shares the host network, so localhost works directly.
-const DEV_API_URL = Platform.OS === 'android'
-  ? 'http://localhost:8000'
-  : 'http://localhost:8000';
+const DEV_API_URL = 'http://localhost:8000';
 
 const API_URL = __DEV__ ? DEV_API_URL : PROD_API_URL;
 

@@ -30,6 +30,11 @@ const percent = (ratio) => `${(isNum(ratio) ? ratio * 100 : 0).toFixed(1)}%`;
 const widthOf = (value, max) => `${max > 0 && isNum(value) ? Math.min(100, Math.max(0, (value / max) * 100)) : 0}%`;
 const titleCase = (s) => String(s || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 
+const FORMAT_NAMES = { whatsapp: 'WhatsApp', telegram: 'Telegram', discord: 'Discord', generic: 'Plain text', unknown: 'Chat' };
+
+/** Display name for a detected chat format ("whatsapp" → "WhatsApp"). */
+export const chatFormatName = (format) => FORMAT_NAMES[String(format || '').toLowerCase()] || titleCase(format);
+
 const formatDuration = (minutes) => {
   if (!isNum(minutes)) return 'N/A';
   if (minutes < 1) return '< 1 min';
@@ -184,7 +189,7 @@ const ChatAnalysisResults = ({ analysis, formatDetected, totalMessages }) => {
       )}
 
       <div className="info-badge">
-        {format && <>Detected format: <strong>{titleCase(format)}</strong> · </>}
+        {format && <>Detected format: <strong>{chatFormatName(format)}</strong> · </>}
         Messages analyzed: <strong>{formatNumber(analyzedCount)}</strong>
         {lang && (lang.native_name || lang.language_name) && (
           <>
@@ -199,7 +204,7 @@ const ChatAnalysisResults = ({ analysis, formatDetected, totalMessages }) => {
           <h4>📅 Conversation Period</h4>
           <div className="period-info">
             {isNum(period?.duration_days) && (
-              <div><strong>Duration:</strong> {formatNumber(period.duration_days)} days</div>
+              <div><strong>Duration:</strong> {formatNumber(period.duration_days)} {period.duration_days === 1 ? 'day' : 'days'}</div>
             )}
             {periodStart && <div className="date-range">{periodStart} → {periodEnd || periodStart}</div>}
           </div>

@@ -51,6 +51,17 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
     
     return {"user_id": user_id, "email": payload.get("email")}
 
+async def get_optional_user_id(credentials: HTTPAuthorizationCredentials = Depends(security)) -> Optional[str]:
+    """The signed-in user's id when a valid token is sent; None for anonymous or expired requests.
+    For public endpoints that only personalise their response (they never fail with 401)."""
+    if not credentials:
+        return None
+    try:
+        payload = jwt.decode(credentials.credentials, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+    except JWTError:
+        return None
+    return payload.get("sub")
+
 def hash_password(password: str) -> str:
     """Hash password with salt"""
     salt = secrets.token_hex(16)

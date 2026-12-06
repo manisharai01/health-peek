@@ -238,6 +238,10 @@ class ConversationAccumulator:
 
     # ── Result ───────────────────────────────────────────────────────────────
 
+    def _span_days(self) -> int:
+        """Calendar days the chat covers: messages on Dec 3 and Dec 4 span 2 days, a single day is 1."""
+        return (self.last_ts.date() - self.first_ts.date()).days + 1
+
     def result(self) -> Dict:
         if self.count == 0:
             return _empty_analysis()
@@ -270,7 +274,7 @@ class ConversationAccumulator:
             "conversation_period": {
                 "start":         self.first_ts.isoformat(),
                 "end":           self.last_ts.isoformat(),
-                "duration_days": (self.last_ts - self.first_ts).days,
+                "duration_days": self._span_days(),
             },
         }
         analysis["summary"] = self._summary(analysis, you)
@@ -293,7 +297,7 @@ class ConversationAccumulator:
         most_active_days = sorted(self.by_date.items(), key=lambda x: x[1], reverse=True)[:5]
         most_active_hours = sorted(self.by_hour.items(), key=lambda x: x[1], reverse=True)[:5]
 
-        span_days = max(1, (self.last_ts - self.first_ts).days)
+        span_days = self._span_days()
         freq_by_participant = {}
         for name in participants:
             gaps = self.sender_gaps.get(name)
@@ -389,11 +393,14 @@ class ConversationAccumulator:
                               "is available 24x7 (India: Tele-MANAS 14416, US: 988, UK: 116 123).",
             })
         distress_total = sum(self.distress_counts.values())
-        if distress_total >= 3:
+        if distress_total:
+            # Even one "I feel worthless" is worth surfacing, though it is not a crisis on its own
+            many = distress_total != 1
             warnings.append({
                 'type': 'emotional_distress',
                 'severity': 'medium',
-                'description': f"{distress_total} messages express hopelessness or intense distress",
+                'description': f"{distress_total} message{'s' if many else ''} express{'' if many else 'es'} "
+                               f"hopelessness or intense distress",
                 'suggestion': "Checking in and offering support (or seeking it) can make a real difference",
             })
 
@@ -499,6 +506,11 @@ class ConversationAccumulator:
             pos = sum(s['positive_messages'] for s in sentiment.values()) / scored
             score -= min(25, max(0.0, neg - 0.15) * 60)
             score += min(8, max(0.0, pos - 0.35) * 25)
+        # A warm tone must not hide a problem: a perfect score means nothing was flagged
+        if red_flags:
+            score = min(score, 85)
+        elif warnings:
+            score = min(score, 95)
         return int(max(0, min(100, round(score))))
 
     @staticmethod
@@ -575,7 +587,7 @@ class ConversationAccumulator:
                 insights.append(f"Most active around {hours[0]['hour']}.")
             for name, times in list(analysis['engagement_metrics'].get('response_time_analysis', {}).items())[:2]:
                 insights.append(f"{name} typically replies in {_fmt_minutes(times['median_minutes'])}.")
-            days = max(1, (self.last_ts - self.first_ts).days)
+            days = self._span_days()
             insights.append(f"{self.count / days:.1f} messages per day on average over {days} day{'s' if days != 1 else ''}.")
         else:
             insights.append("This export has no timestamps, so time-based insights are not available.")

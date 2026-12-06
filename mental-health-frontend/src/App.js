@@ -11,6 +11,7 @@ import BlogView from './components/analysis/BlogView';
 import BlogPage from './components/analysis/BlogPage';
 import CompanionChat from './components/companion/CompanionChat';
 import SuggestionCard from './components/dashboard/SuggestionCard';
+import { resizeImageToDataUrl } from './utils/image';
 import './App.css';
 import './dark-theme.css';
 
@@ -81,37 +82,6 @@ const pointMood = (point) => {
   return 'neutral';
 };
 
-/** Shrink a photo to at most 512 px and re-encode it as JPEG (keeps uploads small). */
-const resizeImageToDataUrl = (file) =>
-  new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const scale = Math.min(1, MAX_AVATAR_PX / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
-        const width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
-        const height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = '#ffffff'; // transparent PNGs get a white background in JPEG
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.85));
-      } catch (err) {
-        reject(err);
-      } finally {
-        URL.revokeObjectURL(url);
-      }
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error('decode'));
-    };
-    img.src = url;
-  });
-
 const TimeRangeSelect = ({ value, onChange, id, disabled = false }) => (
   <select id={id} value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled} aria-label="Time period">
     {TIME_RANGES.map((r) => (
@@ -152,6 +122,14 @@ function AppContent() {
   const dashboardSeq = useRef(0);
   const trendsSeq = useRef(0);
   const suggestionsSeq = useRef(0);
+
+  // The mood chart scrolls sideways on narrow screens: start at the most recent days
+  const scrollChartToLatest = useCallback(
+    (el) => {
+      if (el && moodData.length > 0) el.scrollLeft = el.scrollWidth;
+    },
+    [moodData]
+  );
 
   // Success messages fade on their own; errors stay until dismissed
   useEffect(() => {
@@ -239,7 +217,7 @@ function AppContent() {
     try {
       let dataUrl;
       try {
-        dataUrl = await resizeImageToDataUrl(file);
+        dataUrl = await resizeImageToDataUrl(file, { maxPx: MAX_AVATAR_PX });
       } catch {
         throw new Error("This image format isn't supported by your browser. Please choose a JPG or PNG.");
       }
@@ -426,7 +404,7 @@ function AppContent() {
                   <span>{analysed === 1 ? 'message analysed' : 'messages analysed'}</span>
                 </div>
                 <p className="activity-sub">
-                  {isNum(data.messagesPerDay) && <>{data.messagesPerDay.toLocaleString(undefined, { maximumFractionDigits: 1 })} per day</>}
+                  {isNum(data.messagesPerDay) && <>{data.messagesPerDay > 0 && data.messagesPerDay < 0.1 ? '<0.1' : data.messagesPerDay.toLocaleString(undefined, { maximumFractionDigits: 1 })} per day</>}
                   {isNum(data.messagesPerDay) && isNum(data.activeDays) && ' · '}
                   {isNum(data.activeDays) && <>{data.activeDays} active {data.activeDays === 1 ? 'day' : 'days'}</>}
                 </p>
@@ -525,7 +503,7 @@ function AppContent() {
           <MoodTrendsSkeleton />
         ) : points.length > 0 ? (
           <>
-            <div className="chart-container">
+            <div className="chart-container" ref={scrollChartToLatest}>
               <div className="chart" style={{ minWidth: `${points.length * 14}px` }}>
                 {points.map((p, index) => {
                   const score = pointScore(p);

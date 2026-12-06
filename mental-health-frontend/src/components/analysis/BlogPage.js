@@ -6,24 +6,6 @@ import AdminBlogForm from './AdminBlogForm';
 import './BlogPage.css';
 
 const FALLBACK_IMAGE = 'https://images.unsplash.com/photo-1544027993-37dbfe43562a?w=400&h=250&fit=crop';
-const LIKED_KEY = 'likedBlogs';
-
-const readLiked = () => {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(LIKED_KEY) || '[]');
-    return new Set(Array.isArray(parsed) ? parsed : []);
-  } catch {
-    return new Set();
-  }
-};
-
-const saveLiked = (set) => {
-  try {
-    localStorage.setItem(LIKED_KEY, JSON.stringify([...set].slice(-500)));
-  } catch {
-    /* storage full or blocked: likes still count on the server */
-  }
-};
 
 const safeUrl = (url) => (typeof url === 'string' && /^https?:\/\//i.test(url.trim()) ? url.trim() : null);
 
@@ -49,7 +31,8 @@ const BlogPage = () => {
   const [editingBlog, setEditingBlog] = useState(null);
   const [deleteConfirm, setDeleteConfirm] = useState(null);
   const [deleting, setDeleting] = useState(false);
-  const [likedIds, setLikedIds] = useState(readLiked);
+  // Which posts this user has liked: reported by the server per account (`liked` on each post)
+  const [likedIds, setLikedIds] = useState(() => new Set());
   const [likingId, setLikingId] = useState(null);
   const [toast, setToast] = useState(null);
   const toastTimer = useRef(null);
@@ -76,6 +59,7 @@ const BlogPage = () => {
     const blogs = adminRes.status === 'fulfilled' && Array.isArray(adminRes.value?.blogs) ? adminRes.value.blogs : [];
     const articles = rssRes.status === 'fulfilled' && Array.isArray(rssRes.value?.articles) ? rssRes.value.articles : [];
     setAdminBlogs(blogs);
+    setLikedIds(new Set(blogs.filter((b) => b.liked).map((b) => b.id)));
     setRssArticles(articles);
     setLoadFailed(adminRes.status === 'rejected' && rssRes.status === 'rejected');
     setLoading(false);
@@ -118,12 +102,7 @@ const BlogPage = () => {
           b.id === blogId ? { ...b, likes: typeof res?.likes === 'number' ? res.likes : (b.likes || 0) + 1 } : b
         )
       );
-      setLikedIds((prev) => {
-        const next = new Set(prev);
-        next.add(blogId);
-        saveLiked(next);
-        return next;
-      });
+      setLikedIds((prev) => new Set(prev).add(blogId));
     } catch (err) {
       showToast(err?.message || 'Could not like this article. Please try again.', 'error');
     } finally {

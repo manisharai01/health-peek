@@ -13,10 +13,18 @@ import LinearGradient from 'react-native-linear-gradient';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import { dashboardService, isUnauthorizedError } from '../../services';
 import { TimeRangeSelector, ErrorBanner } from '../../components/CommonComponents';
+import { SupportResourcesCard, DEFAULT_SUPPORT_RESOURCES } from '../../components/AnalysisComponents';
 import { CONFIG } from '../../config';
 import { parseLocalDate, formatNumber, capitalize } from '../../utils/format';
 import { FONTS, SPACING, RADIUS, SHADOWS } from '../../theme';
 import { useTheme } from '../../context/ThemeContext';
+
+/** 0.03 messages a day over a long period reads as "<0.1", not a broken-looking "0.0". */
+const formatPerDay = (value) => {
+  const n = Number(value) || 0;
+  if (n > 0 && n < 0.1) return '<0.1';
+  return n.toFixed(1);
+};
 
 const TREND_INFO = {
   improving: { icon: 'trending-up', label: 'Improving', colorKey: 'positive' },
@@ -87,11 +95,14 @@ export default function DashboardScreen({ navigation }) {
   const points = Array.isArray(moodTrends?.trends) ? moodTrends.trends.slice(-MAX_CHART_POINTS) : [];
   const maxCount = points.reduce((m, p) => Math.max(m, Number(p.count) || 0), 0) || 1;
 
+  // totalDataPoints counts days; the caption counts the messages behind the bars shown
+  const chartMessages = points.reduce((s, p) => s + (Number(p.count) || 0), 0);
+
   const renderChart = () => (
     <View style={styles.card}>
       <Text style={styles.cardTitle}>Mood over time</Text>
       <Text style={styles.cardSubtitle}>
-        {formatNumber(moodTrends?.totalDataPoints || points.reduce((s, p) => s + (p.count || 0), 0))} messages · one bar per day
+        {formatNumber(chartMessages)} {chartMessages === 1 ? 'message' : 'messages'} · one bar per day
       </Text>
       <ScrollView
         horizontal
@@ -246,7 +257,7 @@ export default function DashboardScreen({ navigation }) {
           <View style={styles.statsRow}>
             <View style={[styles.statCard, { borderLeftColor: COLORS.primary }]}>
               <Text style={[styles.statCardValue, { color: COLORS.primary }]}>
-                {Number(stats.messagesPerDay || 0).toFixed(1)}
+                {formatPerDay(stats.messagesPerDay)}
               </Text>
               <Text style={styles.statCardLabel}>Messages per day</Text>
             </View>
@@ -297,6 +308,13 @@ export default function DashboardScreen({ navigation }) {
           )}
 
           {points.length > 0 && renderChart()}
+
+          {String(stats.riskLevel || '').toLowerCase() === 'high' && (
+            <SupportResourcesCard
+              resources={DEFAULT_SUPPORT_RESOURCES}
+              message="Your recent messages suggest you've been going through a lot. You don't have to handle it alone — these free, confidential services can help, and the Companion is here any time."
+            />
+          )}
 
           {sources && (sources.direct || sources.chat_import || sources.voice) ? (
             <View style={styles.card}>

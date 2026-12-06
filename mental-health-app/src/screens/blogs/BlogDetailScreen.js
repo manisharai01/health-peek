@@ -16,6 +16,7 @@ import { blogService, isUnauthorizedError } from '../../services';
 import { isRenderableImage } from '../../utils/format';
 import { FONTS, SPACING, RADIUS, SHADOWS } from '../../theme';
 import { useTheme } from '../../context/ThemeContext';
+import { useAuth } from '../../context/AuthContext';
 
 // ─── Inline parser (pure) ────────────────────────────────────────────────────
 function parseInline(text) {
@@ -88,20 +89,24 @@ function RichText({ styles, text }) {
   );
 }
 
-export default function BlogDetailScreen({ route }) {
+export default function BlogDetailScreen({ route, navigation }) {
   const { colors: COLORS } = useTheme();
   const styles = React.useMemo(() => makeStyles(COLORS), [COLORS]);
-  const { blogId, blogUrl, title, isAdminPost } = route?.params || {};
+  const { user } = useAuth();
+  const { blogId, blogUrl, title, isAdminPost, article } = route?.params || {};
+  const canDelete = !!(isAdminPost && blogId && user?.is_admin);
+  const [deleting, setDeleting] = useState(false);
   const [blog, setBlog] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [liked, setLiked] = useState(false);
   const [liking, setLiking] = useState(false);
   const [likeCount, setLikeCount] = useState(0);
+  const [imageFailed, setImageFailed] = useState(false);
 
   const fetchBlog = useCallback(async () => {
     if (blogUrl) {
-      setBlog({ title: title || 'Article', link: blogUrl });
+      setBlog({ ...(article || {}), title: title || 'Article', link: blogUrl });
       setLoading(false);
       return;
     }
@@ -126,7 +131,7 @@ export default function BlogDetailScreen({ route }) {
     } finally {
       setLoading(false);
     }
-  }, [blogId, blogUrl, title, isAdminPost]);
+  }, [blogId, blogUrl, title, isAdminPost, article]);
 
   useEffect(() => { fetchBlog(); }, [fetchBlog]);
 
@@ -142,6 +147,26 @@ export default function BlogDetailScreen({ route }) {
     } finally {
       setLiking(false);
     }
+  };
+
+  const handleDelete = () => {
+    Alert.alert('Delete this article?', 'It will be removed for everyone. This cannot be undone.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          setDeleting(true);
+          try {
+            await blogService.deleteAdminBlog(blogId);
+            navigation.goBack();
+          } catch (err) {
+            setDeleting(false);
+            if (!isUnauthorizedError(err)) Alert.alert("Couldn't delete this article", err?.message || 'Please try again.');
+          }
+        },
+      },
+    ]);
   };
 
   const openLink = async (url) => {
@@ -185,12 +210,39 @@ export default function BlogDetailScreen({ route }) {
     );
   }
 
-  // RSS / external article — show the title and open it in the browser
+  // RSS / external article: the feed's summary here, the full text on the publisher's site
   if (blog.link && !blog.content && !blog.sections) {
+    const rssImage = isRenderableImage(blog.image) && !imageFailed ? blog.image : null;
+    const published = blog.published ? new Date(blog.published) : null;
+    const byline = [
+      blog.source,
+      published && !Number.isNaN(published.getTime())
+        ? published.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+        : null,
+    ].filter(Boolean).join(' · ');
     return (
       <View style={styles.container}>
         <ScrollView contentContainerStyle={styles.scroll}>
-          <Text style={[styles.title, styles.titleTop]}>{blog.title}</Text>
+          {rssImage ? (
+            <Image
+              source={{ uri: rssImage }}
+              style={styles.coverImage}
+              resizeMode="cover"
+              onError={() => setImageFailed(true)}
+            />
+          ) : (
+            <View style={styles.coverSpacer} />
+          )}
+          {!!blog.category && (
+            <View style={styles.metaRow}>
+              <View style={styles.categoryBadge}>
+                <Text style={styles.categoryText}>{blog.category}</Text>
+              </View>
+            </View>
+          )}
+          <Text style={[styles.title, !rssImage && styles.titleTop]}>{blog.title}</Text>
+          {!!byline && <Text style={[styles.dateText, styles.rssByline]}>{byline}</Text>}
+          {!!blog.summary && <Text style={styles.description}>{blog.summary}</Text>}
           <View style={[styles.actionBar, styles.actionBarPadded]}>
             <TouchableOpacity style={styles.actionBtn} onPress={handleShare}>
               <MaterialIcons name="share" size={18} color={COLORS.primary} />
@@ -199,7 +251,9 @@ export default function BlogDetailScreen({ route }) {
           </View>
           <TouchableOpacity style={styles.openBtn} onPress={() => openLink(blog.link)}>
             <MaterialIcons name="language" size={18} color="#FFFFFF" />
-            <Text style={styles.openBtnText}>Open in browser</Text>
+            <Text style={styles.openBtnText}>
+              {blog.source ? `Read on ${blog.source}` : 'Open in browser'}
+            </Text>
           </TouchableOpacity>
         </ScrollView>
       </View>
@@ -264,6 +318,20 @@ export default function BlogDetailScreen({ route }) {
             <TouchableOpacity style={styles.shareBtn} onPress={handleShare} accessibilityLabel="Share this article">
               <MaterialIcons name="share" size={16} color={COLORS.primary} />
             </TouchableOpacity>
+            {canDelete && (
+              <TouchableOpacity
+                style={[styles.shareBtn, styles.deleteBtn]}
+                onPress={handleDelete}
+                disabled={deleting}
+                accessibilityLabel="Delete this article"
+              >
+                {deleting ? (
+                  <ActivityIndicator size="small" color={COLORS.error} />
+                ) : (
+                  <MaterialIcons name="delete-outline" size={16} color={COLORS.error} />
+                )}
+              </TouchableOpacity>
+            )}
           </View>
         </View>
 
@@ -320,7 +388,8 @@ const makeStyles = (COLORS) => StyleSheet.create({
   },
   retryBtnText: { ...FONTS.semiBold, color: COLORS.textOnPrimary },
 
-  coverImage: { width: '100%', height: 220, marginBottom: SPACING.lg },
+  coverImage: { width: '100%', height: 220, marginBottom: SPACING.lg, backgroundColor: COLORS.border },
+  rssByline: { paddingHorizontal: SPACING.lg, marginTop: 0, marginBottom: SPACING.md },
   coverSpacer: { height: SPACING.lg },
   sectionImage: {
     width: '100%',
@@ -394,6 +463,7 @@ const makeStyles = (COLORS) => StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.primary + '25',
   },
+  deleteBtn: { backgroundColor: COLORS.error + '12', borderColor: COLORS.error + '30' },
 
   description: {
     ...FONTS.medium,

@@ -67,13 +67,19 @@ RSS_FEEDS = [
 TOPIC_KEYWORDS = (
     "mental", "anxiety", "anxious", "depress", "stress", "wellbeing", "well-being", "wellness", "therap",
     "mindful", "meditat", "mood", "sleep", "lonel", "trauma", "psycholog", "psychiatr", "adhd", "burnout",
-    "emotion", "happiness", "self-care", "resilien", "grief", "panic", "ocd", "bipolar", "counsel",
+    "emotion", "self-care", "resilien", "grief", "panic", "ocd", "bipolar", "counsel",
 )
 # ... and must not be about these (safe-messaging: news about suicide or violence can harm vulnerable readers)
 EXCLUDE_KEYWORDS = (
     "suicid", "self-harm", "self harm", "overdose", "murder", "killed", "shooting", "abortion", "rape",
     "assault", "massacre",
 )
+# General-news feeds also file celebrity, fashion and sex pieces under mental health: keep the feed on topic
+OFF_TOPIC_CATEGORIES = {
+    "fashion", "sex", "film", "music", "television", "television & radio", "tv and radio", "celebrity",
+    "sport", "football", "books", "games", "travel", "food", "politics", "crime", "money",
+}
+_OFF_TOPIC_TITLE = re.compile(r"\bsex(?:ual|ually|uality)?\b", re.IGNORECASE)
 
 NS = {
     "atom": "http://www.w3.org/2005/Atom",
@@ -261,7 +267,13 @@ def _parse_feed(xml_text: str, feed: dict) -> List[Dict]:
         raw_desc = desc_el.text if desc_el is not None and desc_el.text else ""
         full_text = _clean_html(raw_desc)
         haystack = f"{title} {full_text}".lower()
-        if any(word in haystack for word in EXCLUDE_KEYWORDS):
+        if any(word in haystack for word in EXCLUDE_KEYWORDS) or _OFF_TOPIC_TITLE.search(title):
+            continue
+        cat_el = _first(item, "category", "atom:category")
+        category = ""
+        if cat_el is not None:
+            category = (cat_el.text or cat_el.get("term", "") or "").strip()
+        if category.lower() in OFF_TOPIC_CATEGORIES:
             continue
         mode = feed.get("require_keywords")
         if mode:
@@ -285,10 +297,6 @@ def _parse_feed(xml_text: str, feed: dict) -> List[Dict]:
             image = feed["default_image"]
 
         published = _iso_date(_text(_first(item, "pubDate", "atom:published", "atom:updated", "dc:date")))
-        cat_el = _first(item, "category", "atom:category")
-        category = ""
-        if cat_el is not None:
-            category = (cat_el.text or cat_el.get("term", "") or "").strip()
 
         article_id = hashlib.md5(f"{feed['source']}-{link}".encode()).hexdigest()[:12]
         articles.append({

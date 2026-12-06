@@ -5,6 +5,7 @@ services:
     plan: free
     buildCommand: pip install -r requirements-deploy.txt
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.0
@@ -14,17 +15,15 @@ services:
         value: mental_health_db
       - key: JWT_SECRET
         generateValue: true   # Auto-generated secure value
+      - key: JWT_EXPIRATION_HOURS
+        value: "168"
+      - key: ADMIN_EMAILS
+        sync: false           # Comma-separated admin emails (blog publishing)
       - key: GROQ_API_KEY
-        sync: false           # Set manually in Render dashboard
-      - key: GOOGLE_CLIENT_ID
-        sync: false
-      - key: GOOGLE_CLIENT_SECRET
-        sync: false
+        sync: false           # Free key from console.groq.com: enables voice analysis + AI companion
       - key: DEBUG
         value: "false"
-      - key: ENABLE_CORS
-        value: "true"
       - key: DISABLE_VOICE
-        value: "true"         # Disable whisper on free tier
+        value: "true"         # No local Whisper on the free tier; voice uses Groq's free Whisper API
       - key: DISABLE_AI_MODELS
-        value: "true"         # Skip HuggingFace model download on free tier (512MB RAM limit)
+        value: "true"         # Skip HuggingFace models (512MB RAM limit); VADER-based engine is used

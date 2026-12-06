@@ -1,0 +1,4 @@
+# Test tooling (pytest uses an in-memory MongoDB, no database needed)
+-r requirements-deploy.txt
+pytest>=7.4
+mongomock-motor>=0.0.29

@@ -66,13 +66,39 @@ PHRASE_VALENCE: List[Tuple[str, float]] = [
     ("doing well", 1.6), ("doing great", 2.2), ("went well", 1.8), ("so proud", 2.4),
     ("can't wait", 1.8), ("cant wait", 1.8), ("looking forward", 1.8), ("made my day", 2.6),
     ("thank god", 1.4), ("not bad", 1.0),
+    # Sarcasm / idioms the word-level lexicon reads the wrong way
+    ("thanks for nothing", -2.6), ("thanks a lot for nothing", -2.6), ("yeah right", -1.0),
+    # Affection, not sadness ("miss" alone is negative in VADER)
+    ("miss you", 1.4), ("missed you", 1.2), ("miss u", 1.4),
+    # Support VADER sees as neutral
+    ("here for you", 1.6), ("always here", 1.0), ("call me anytime", 1.0), ("call me any time", 1.0),
 ]
+
+# Mixed idioms that word-level scoring reads the wrong way ("not great not bad" is VADER -0.69).
+# They are rewritten to their plain meaning before sentiment scoring (risk detection sees the original).
+_IDIOM_REWRITES = [
+    (re.compile(r"\b(?:not|neither) (?:great|good|amazing)\W+(?:(?:but )?not|nor) (?:bad|terrible|awful|horrible)\b"), "average"),
+    (re.compile(r"\bnot (?:bad|terrible|awful)\W+(?:(?:but )?not|nor) (?:great|good|amazing)\b"), "average"),
+    (re.compile(r"\bcould(?:'ve| have)? be(?:en)? better\b"), "not ideal"),
+    (re.compile(r"\bcould(?:'ve| have)? be(?:en)? worse\b"), "okay"),
+]
+
+
+def _rewrite_idioms(text: str) -> str:
+    lowered = text.lower()
+    if not any(rx.search(lowered) for rx, _ in _IDIOM_REWRITES):
+        return text
+    for rx, plain in _IDIOM_REWRITES:
+        lowered = rx.sub(plain, lowered)
+    return lowered
 
 # Emojis VADER does not score (its emoji descriptions lack lexicon words)
 EMOJI_VALENCE: Dict[str, float] = {
     "🙏": 1.4, "💪": 1.6, "🥺": -0.8, "🫶": 2.2, "🤍": 1.8, "🫂": 1.8, "✨": 1.0,
     "🙌": 1.8, "👏": 1.6, "🔥": 1.2, "💯": 1.4, "🥳": 2.2, "🎉": 2.0, "😌": 1.2,
     "😮‍💨": -1.0, "😓": -1.4, "😔": -1.6, "😞": -1.8, "😩": -1.8, "😫": -1.8,
+    "👍": 1.2, "🤩": 2.2, "💔": -2.6, "😡": -2.4, "🤬": -2.6, "😤": -1.4, "😥": -2.4,
+    "🤢": -1.6, "🤮": -2.0, "😒": -1.2, "🙄": -1.0, "🤒": -1.2, "🤕": -1.4,
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -269,11 +295,12 @@ EMOJI_EMOTIONS: Dict[str, str] = {
     "❤️": "love", "❤": "love", "😍": "love", "🥰": "love", "😘": "love", "💕": "love", "💖": "love",
     "💗": "love", "💞": "love", "🫶": "love", "🤗": "love", "🙏": "gratitude", "😌": "calm",
     "😇": "calm", "😮": "surprise", "😲": "surprise", "😯": "surprise", "🤯": "surprise",
-    "😢": "sadness", "😭": "sadness", "😔": "sadness", "😞": "sadness", "☹️": "sadness",
+    "😢": "sadness", "😭": "sadness", "😔": "sadness", "😞": "sadness", "☹️": "sadness", "☹": "sadness",
     "🙁": "sadness", "💔": "sadness", "😿": "sadness", "🥺": "sadness", "😡": "anger",
     "😠": "anger", "🤬": "anger", "😤": "anger", "😰": "anxiety", "😟": "anxiety",
     "😥": "anxiety", "😬": "anxiety", "😨": "fear", "😱": "fear", "😩": "stress", "😫": "stress",
     "😓": "stress", "😮‍💨": "stress", "🤢": "disgust", "🤮": "disgust", "😳": "guilt",
+    "😒": "anger", "🙄": "anger", "😥": "sadness", "🤩": "excitement", "👍": "optimism",
     "💪": "optimism", "✨": "optimism", "🌟": "optimism",
 }
 
@@ -287,7 +314,9 @@ NEGATIVE_EMOTIONS = {"sadness", "grief", "loneliness", "disappointment", "anger"
 
 _HIGH_RISK_PATTERNS = [
     r"\bkill(?:ing)? my ?self\b", r"\bkms\b", r"\bend(?:ing)? my (?:own )?life\b",
-    r"\btake my (?:own )?life\b", r"\bsuicid(?:e|al)\b", r"\bcommit suicide\b",
+    r"\btake my (?:own )?life\b", r"\bsuicidal\b", r"\bcommit suicide\b",
+    # "suicide" itself, but not titles / campaigns / statistics ("Suicide Squad", "suicide prevention")
+    r"\bsuicide\b(?!\s+(?:squad|prevention|awareness|rates?|helplines?|hotlines?|lifeline|bomb\w*|doors?|mission|run|king|blonde))",
     r"\bwant(?:ed)? to die\b", r"\bwanna die\b", r"\bwish i (?:was|were) dead\b",
     r"\bbetter off dead\b", r"\bbetter off without me\b", r"\bno reason to live\b",
     r"\bnothing to live for\b", r"\bdon'?t want to (?:live|be alive|exist|wake up)\b",
@@ -307,7 +336,7 @@ _MODERATE_RISK_PATTERNS = [
     r"\bhopeless\b", r"\bworthless\b", r"\bno point (?:in )?(?:living|anything|trying|going on)\b",
     r"\bcan'?t go on\b", r"\bcan'?t take (?:it|this) any ?more\b", r"\bcan'?t do this any ?more\b",
     r"\bgive up on (?:life|everything)\b", r"\b(?:nobody|no one) (?:cares|would care|would miss me|loves me)\b",
-    r"\bi'?m (?:just )?a burden\b", r"\bhate my ?self\b", r"\bempty inside\b",
+    r"\b(?:i'?m|i am|i feel like) (?:just |such )?a burden\b", r"\bhate my ?self\b", r"\bempty inside\b",
     r"\btired of (?:living|life|everything)\b", r"\bdisappear forever\b", r"\bpanic attacks?\b",
     r"\bhurt(?:ing)? my ?self\b", r"\bharm(?:ing)? my ?self\b", r"\bbreaking down\b",
     r"\bfalling apart\b", r"\bcan'?t breathe\b", r"\bwant to disappear\b",
@@ -321,6 +350,22 @@ _MODERATE_RISK_PATTERNS = [
 _HIGH_RISK_RE = [re.compile(p, re.IGNORECASE) for p in _HIGH_RISK_PATTERNS]
 _MODERATE_RISK_RE = [re.compile(p, re.IGNORECASE) for p in _MODERATE_RISK_PATTERNS]
 _JOKE_MARKERS = re.compile(r"\b(?:lol|lmao|lmfao|rofl|haha\w*|jk|just kidding|kidding)\b|😂|🤣|💀", re.IGNORECASE)
+_RISK_EMOTION_HINTS = [
+    (re.compile(r"panic|breathe", re.IGNORECASE), "anxiety"),
+    (re.compile(r"nobody|no one|kisi ko|koi nahi", re.IGNORECASE), "loneliness"),
+    (re.compile(r"burden|hate my ?self", re.IGNORECASE), "guilt"),
+    (re.compile(r"take (?:it|this)|do this|breaking down|falling apart|tired of|thak|थक", re.IGNORECASE), "stress"),
+]
+
+
+def _risk_emotion(indicators: str, joking: bool = False) -> str:
+    """The emotion a moderate-risk phrase expresses when no emotion word was found."""
+    if joking:
+        return "stress"     # "kill me lol this meeting is so long" is exasperation
+    for rx, emotion in _RISK_EMOTION_HINTS:
+        if rx.search(indicators):
+            return emotion
+    return "hopelessness"
 _RISK_NEGATION = re.compile(
     r"(?:\bnot\b|\bnever\b|\bno\b|\bdon'?t\b|\bwouldn'?t\b|\bwon'?t\b|\bnahi?n?\b|\bnhi\b)\W+(?:\w+\W+){0,2}$",
     re.IGNORECASE,
@@ -360,7 +405,8 @@ _NORMALIZE_QUOTES = str.maketrans({"’": "'", "‘": "'", "`": "'"})
 
 def normalize_text(text: str) -> str:
     text = _URL_RE.sub(" ", text or "")
-    text = text.translate(_NORMALIZE_QUOTES)
+    # Emoji variation selector (U+FE0F): a red heart with the selector must match the same lexicon entries as the plain heart
+    text = text.translate(_NORMALIZE_QUOTES).replace("\ufe0f", "")
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -540,10 +586,13 @@ class TextAnalysisEngine:
 
         if level == "none":
             for rx in _MODERATE_RISK_RE:
-                m = rx.search(lowered)
-                if m:
+                for m in rx.finditer(lowered):
+                    if _RISK_NEGATION.search(lowered[max(0, m.start() - 30):m.start()]):
+                        continue    # "you are not worthless", "I'm not hopeless anymore"
                     indicators.append(m.group(0))
                     level = "moderate"
+                    break
+                if level == "moderate":
                     break
 
         if level == "none":
@@ -578,10 +627,11 @@ class TextAnalysisEngine:
         clean = normalize_text(text)
         if not clean:
             return self._neutral_result(language)
-        tokens = tokenize(clean)
+        scored_text = _rewrite_idioms(clean)
+        tokens = tokenize(scored_text)
         padded = " " + " ".join(tokens) + " "
 
-        vs = self._vader_scores(clean)
+        vs = self._vader_scores(scored_text)
         extra, hits = self._extra_valence(tokens, padded, language, clean)
         compound = vs["compound"]
         if extra:
@@ -608,18 +658,41 @@ class TextAnalysisEngine:
 
         emotions = self.emotions(tokens, padded, clean)
         # Keep emotions consistent with the overall polarity when the lexicon is silent
-        if not emotions:
+        lexicon_silent = not emotions
+        if lexicon_silent:
             if sentiment == "neutral":
                 emotions = {"neutral": round(confidence, 3)}
             elif sentiment == "positive":
                 emotions = {"joy": round(min(0.6, abs(compound)), 3)}
             else:
-                emotions = {"sadness": round(min(0.6, abs(compound)), 3)}
+                # Mild negatives ("could be better", "meh") read as disappointment rather than sadness
+                fallback = "sadness" if compound <= -0.45 else "disappointment"
+                emotions = {fallback: round(min(0.6, abs(compound)), 3)}
 
         risk = self.detect_risk(clean, compound, emotions)
-        if risk["level"] in ("moderate", "high") and sentiment != "negative":
-            sentiment, confidence = "negative", max(confidence, 0.75)
-            compound = min(compound, -0.4)
+        if risk["level"] in ("moderate", "high"):
+            # Crisis language is unambiguous distress even when the wording itself is mild
+            # ("I don't want to live anymore" has almost no negative words for VADER).
+            high = risk["level"] == "high"
+            ceiling = -0.6 if high else -0.4
+            floor = 0.9 if high else 0.75
+            if sentiment != "negative":
+                sentiment, confidence = "negative", floor
+            if compound > ceiling:
+                compound = ceiling
+                confidence = max(confidence, floor)
+                neg = max(neg, 0.5 if high else 0.35)
+                pos = min(pos, 1.0 - neg)
+            # The polarity fallback ("neutral", or sadness scaled by a tiny compound) says nothing here
+            emotions = {} if lexicon_silent else {k: v for k, v in emotions.items() if k != "neutral"}
+            if high:
+                emotions["hopelessness"] = max(emotions.get("hopelessness", 0.0), 0.75)
+                if lexicon_silent:
+                    emotions["sadness"] = 0.6
+            elif not any(k in NEGATIVE_EMOTIONS for k in emotions):
+                hint = _risk_emotion(" ".join(risk["indicators"]), joking=bool(_JOKE_MARKERS.search(clean)))
+                emotions[hint] = max(emotions.get(hint, 0.0), 0.6)
+            emotions = dict(sorted(emotions.items(), key=lambda kv: -kv[1]))
 
         return {
             "sentiment": sentiment,

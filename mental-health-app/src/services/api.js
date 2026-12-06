@@ -23,7 +23,7 @@ export class ApiError extends Error {
 const CREDENTIAL_ENDPOINTS = ['/auth/login', '/auth/register'];
 
 let unauthorizedHandler = null;
-let unauthorizedInFlight = false;
+let lastUnauthorizedAt = 0;
 
 /** AuthContext registers a callback that logs the user out when the session expires. */
 export function setUnauthorizedHandler(handler) {
@@ -36,14 +36,11 @@ export async function notifyUnauthorized() {
   } catch {
     // storage errors must not mask the logout
   }
-  if (!unauthorizedHandler || unauthorizedInFlight) return;
-  unauthorizedInFlight = true;
-  try {
-    await unauthorizedHandler();
-  } finally {
-    // several requests usually fail together; only react once
-    setTimeout(() => { unauthorizedInFlight = false; }, 2000);
-  }
+  // Several requests usually fail together: react only once.
+  const now = Date.now();
+  if (!unauthorizedHandler || now - lastUnauthorizedAt < 2000) return;
+  lastUnauthorizedAt = now;
+  await unauthorizedHandler();
 }
 
 const buildQuery = (params = {}) => Object.entries(params)

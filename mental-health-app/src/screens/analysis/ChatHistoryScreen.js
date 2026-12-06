@@ -142,7 +142,7 @@ export default function ChatHistoryScreen({ navigation }) {
           {durationDays != null && (
             <View style={styles.stat}>
               <Text style={styles.statValue}>{formatNumber(durationDays)}</Text>
-              <Text style={styles.statLabel}>Days</Text>
+              <Text style={styles.statLabel}>{durationDays === 1 ? 'Day' : 'Days'}</Text>
             </View>
           )}
         </View>

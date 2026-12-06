@@ -4309,11 +4309,17 @@ body[data-theme="dark"] {
 
 .emotion-row {
   display: grid;
-  grid-template-columns: 96px 1fr 44px;
+  grid-template-columns: 120px 1fr 44px;
   align-items: center;
   gap: 10px;
   font-size: 14px;
   color: #374151;
+}
+
+.emotion-row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .emotion-row-bar {
@@ -4742,7 +4748,9 @@ body[data-theme="dark"] {
 
   .popup-modal {
     width: calc(100vw - 32px);
+    min-width: 0;
     max-width: 380px;
+    padding: 24px 20px;
   }
 
   .login-left-panel {
@@ -4772,7 +4780,7 @@ body[data-theme="dark"] {
   }
 
   .emotion-row {
-    grid-template-columns: 80px 1fr 40px;
+    grid-template-columns: 108px 1fr 40px;
   }
 
   .export-raw-buttons {
@@ -4783,5 +4791,23 @@ body[data-theme="dark"] {
     width: 100%;
     padding: 13px 18px;
     font-size: 14px;
+  }
+}
+
+/* ---------- Small phones: the three analysis modes share the row instead of scrolling ---------- */
+@media (max-width: 480px) {
+  .mode-toggle {
+    gap: 6px;
+    overflow-x: visible;
+  }
+
+  .mode-btn,
+  .mode-btn.active {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 9px 6px;
+    font-size: 12px;
+    line-height: 1.25;
+    white-space: normal;
   }
 }

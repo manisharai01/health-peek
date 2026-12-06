@@ -7,16 +7,26 @@ import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import { FONTS, SHADOWS } from '../theme';
 import { useTheme } from '../context/ThemeContext';
 
-const LogoTitle = ({ title }) => (
-  <View style={styles.headerLogoRow}>
-    <Image
-      source={require('../assets/logo.png')}
-      style={styles.headerLogoImg}
-      resizeMode="contain"
-    />
-    <Text style={styles.headerLogoText}>{title}</Text>
-  </View>
-);
+function LogoTitle({ title }) {
+  const { colors } = useTheme();
+  return (
+    <View style={styles.headerLogoRow}>
+      <Image
+        source={require('../assets/logo.png')}
+        style={styles.headerLogoImg}
+        resizeMode="contain"
+      />
+      <Text style={[styles.headerLogoText, { color: colors.text }]}>{title}</Text>
+    </View>
+  );
+}
+
+// Defined once at module level so React keeps the same component type between renders.
+const analyzeTitle = () => <LogoTitle title="Analyze" />;
+const dashboardTitle = () => <LogoTitle title="Dashboard" />;
+const articlesTitle = () => <LogoTitle title="Articles" />;
+const profileTitle = () => <LogoTitle title="Profile" />;
+const companionTitle = () => <LogoTitle title="Companion" />;
 
 // Screens
 import AnalyzeScreen from '../screens/analysis/AnalyzeScreen';
@@ -59,7 +69,7 @@ function AnalyzeStack() {
   const screenOptions = useScreenOptions();
   return (
     <Stack.Navigator screenOptions={screenOptions}>
-      <Stack.Screen name="AnalyzeMain" component={AnalyzeScreen} options={{ headerTitle: () => <LogoTitle title="Analyze" /> }} />
+      <Stack.Screen name="AnalyzeMain" component={AnalyzeScreen} options={{ headerTitle: analyzeTitle }} />
       <Stack.Screen name="ChatImport" component={ChatImportScreen} options={{ title: 'Import Chat' }} />
       <Stack.Screen name="AnalysisHistory" component={AnalysisHistoryScreen} options={{ title: 'Analysis History' }} />
       <Stack.Screen name="ChatHistory" component={ChatHistoryScreen} options={{ title: 'Chat Imports' }} />
@@ -73,7 +83,7 @@ function DashboardStack() {
   const screenOptions = useScreenOptions();
   return (
     <Stack.Navigator screenOptions={screenOptions}>
-      <Stack.Screen name="DashboardMain" component={DashboardScreen} options={{ headerTitle: () => <LogoTitle title="Dashboard" /> }} />
+      <Stack.Screen name="DashboardMain" component={DashboardScreen} options={{ headerTitle: dashboardTitle }} />
       <Stack.Screen name="Suggestions" component={SuggestionsScreen} options={{ title: 'Suggestions' }} />
     </Stack.Navigator>
   );
@@ -84,7 +94,7 @@ function BlogStack() {
   const screenOptions = useScreenOptions();
   return (
     <Stack.Navigator screenOptions={screenOptions}>
-      <Stack.Screen name="BlogList" component={BlogListScreen} options={{ headerTitle: () => <LogoTitle title="Articles" /> }} />
+      <Stack.Screen name="BlogList" component={BlogListScreen} options={{ headerTitle: articlesTitle }} />
       <Stack.Screen name="BlogDetail" component={BlogDetailScreen} options={{ title: 'Article' }} />
       <Stack.Screen name="AdminBlog" component={AdminBlogScreen} options={{ title: 'Write Article' }} />
     </Stack.Navigator>
@@ -96,7 +106,7 @@ function MoreStack() {
   const screenOptions = useScreenOptions();
   return (
     <Stack.Navigator screenOptions={screenOptions}>
-      <Stack.Screen name="Profile" component={ProfileScreen} options={{ headerTitle: () => <LogoTitle title="Profile" /> }} />
+      <Stack.Screen name="Profile" component={ProfileScreen} options={{ headerTitle: profileTitle }} />
       <Stack.Screen name="Export" component={ExportScreen} options={{ title: 'Export & Reports' }} />
       <Stack.Screen name="AnalysisHistory" component={AnalysisHistoryScreen} options={{ title: 'Analysis History' }} />
       <Stack.Screen name="ChatHistory" component={ChatHistoryScreen} options={{ title: 'Chat Imports' }} />
@@ -113,7 +123,7 @@ function CompanionStack() {
       <Stack.Screen
         name="CompanionMain"
         component={CompanionScreen}
-        options={{ headerTitle: () => <LogoTitle title="Companion" /> }}
+        options={{ headerTitle: companionTitle }}
       />
     </Stack.Navigator>
   );
@@ -148,6 +158,10 @@ function TabIcon({ routeName, focused }) {
   );
 }
 
+const tabIconFor = (routeName) => function TabBarIcon({ focused }) {
+  return <TabIcon routeName={routeName} focused={focused} />;
+};
+
 // -- Main Tab Navigator --
 export default function AppNavigator() {
   const { colors } = useTheme();
@@ -172,7 +186,7 @@ export default function AppNavigator() {
           fontSize: 11,
           marginTop: 2,
         },
-        tabBarIcon: ({ focused }) => <TabIcon routeName={route.name} focused={focused} />,
+        tabBarIcon: tabIconFor(route.name),
       })}
     >
       <Tab.Screen name="Analyze" component={AnalyzeStack} />

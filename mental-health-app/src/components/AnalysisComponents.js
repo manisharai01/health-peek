@@ -38,7 +38,7 @@ export const getHealthConfig = (COLORS) => ({
  * crisis messages). Same services the backend returns.
  */
 export const DEFAULT_SUPPORT_RESOURCES = [
-  { name: 'Tele-MANAS', contact: '14416', description: 'Free 24x7 mental health support', region: 'India', url: null },
+  { name: 'Tele-MANAS', contact: '14416', description: 'Free 24x7 mental health support, also 1-800-891-4416', region: 'India', url: 'https://telemanas.mohfw.gov.in' },
   { name: 'iCall', contact: '9152987821', description: 'Counselling by trained professionals', region: 'India', url: 'https://icallhelpline.org' },
   { name: '988 Suicide & Crisis Lifeline', contact: 'Call or text 988', description: '24/7, free and confidential', region: 'US', url: 'https://988lifeline.org' },
   { name: 'Samaritans', contact: '116 123', description: '24/7, free to call', region: 'UK & Ireland', url: 'https://www.samaritans.org' },
@@ -199,9 +199,11 @@ export function SupportResourcesCard({ resources, message, compact = false }) {
           </View>
         );
       })}
-      <Text style={styles.supportFooter}>
-        If you are in immediate danger, call your local emergency number (112 in India and Europe, 911 in the US).
-      </Text>
+      {!list.some(r => /emergency/i.test(r.name || '')) && (
+        <Text style={styles.supportFooter}>
+          If you are in immediate danger, call your local emergency number (112 in India and Europe, 911 in the US).
+        </Text>
+      )}
     </View>
   );
 }

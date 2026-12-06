@@ -63,7 +63,7 @@ export default function AnalyzeScreen({ navigation }) {
     if (Platform.OS !== 'android') return 'granted';
     const already = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
     if (already) return 'granted';
-    const result = await PermissionsAndroid.request(
+    const status = await PermissionsAndroid.request(
       PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
       {
         title: 'Microphone permission',
@@ -72,8 +72,8 @@ export default function AnalyzeScreen({ navigation }) {
         buttonNegative: 'Not now',
       },
     );
-    if (result === PermissionsAndroid.RESULTS.GRANTED) return 'granted';
-    if (result === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) return 'blocked';
+    if (status === PermissionsAndroid.RESULTS.GRANTED) return 'granted';
+    if (status === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) return 'blocked';
     return 'denied';
   };
 

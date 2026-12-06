@@ -17,3 +17,15 @@ describe('toCsv', () => {
     expect(toCsv([])).toBe('');
   });
 });
+
+describe('downloadReport', () => {
+  it('sends the local timezone offset with the report request', async () => {
+    const { dashboardService } = require('../dashboardService');
+    const spy = jest.spyOn(dashboardService, 'download').mockResolvedValue({ success: true, filename: 'r.pdf' });
+    await dashboardService.downloadReport('clinical', '7d');
+    const [url, fallback] = spy.mock.calls[0];
+    expect(url).toBe(`/dashboard/reports/clinical?time_range=7d&tz_offset=${new Date().getTimezoneOffset()}`);
+    expect(fallback).toMatch(/^Health_Peek_Clinical_Summary_7-days_\d{4}-\d{2}-\d{2}\.pdf$/);
+    spy.mockRestore();
+  });
+});

@@ -25,6 +25,7 @@ export default function BlogListScreen({ navigation }) {
   const styles = React.useMemo(() => makeStyles(COLORS), [COLORS]);
   const [blogs, setBlogs] = useState([]);
   const [rssArticles, setRssArticles] = useState([]);
+  const [brokenImages, setBrokenImages] = useState(() => new Set());
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState(null);
@@ -70,9 +71,40 @@ export default function BlogListScreen({ navigation }) {
     loadBlogs();
   }, [loadBlogs]);
 
+  // Back from writing, reading or deleting an article: pick up new posts and likes
+  // (admin posts only; the built-in and web lists rarely change and refresh on pull).
+  const refreshAdminPosts = useCallback(async () => {
+    try {
+      const res = await blogService.getAdminBlogs();
+      const admin = (res?.blogs || res?.posts || []).map((b) => ({ ...b, _isAdminPost: true }));
+      setBlogs((prev) => [...admin, ...prev.filter((b) => !b._isAdminPost)]);
+      setLikedIds(new Set(admin.filter((b) => b.liked).map((b) => b.id || b._id)));
+    } catch {
+      // keep the current list; pull-to-refresh reports errors
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = navigation.addListener('focus', () => {
+      if (loaded) refreshAdminPosts();
+    });
+    return unsubscribe;
+  }, [navigation, loaded, refreshAdminPosts]);
+
   const handleBlogPress = (blog) => {
     if (blog.link || blog.url) {
-      navigation.navigate('BlogDetail', { blogUrl: blog.link || blog.url, title: blog.title });
+      // Web articles have no detail endpoint: hand over what the feed gave us
+      navigation.navigate('BlogDetail', {
+        blogUrl: blog.link || blog.url,
+        title: blog.title,
+        article: {
+          summary: blog.summary || blog.description || '',
+          image: blog.image || null,
+          source: blog.source || '',
+          category: blog.category || '',
+          published: blog.published || blog.created_at || null,
+        },
+      });
     } else {
       navigation.navigate('BlogDetail', {
         blogId: blog.id || blog._id,
@@ -118,7 +150,14 @@ export default function BlogListScreen({ navigation }) {
 
     return (
       <TouchableOpacity style={styles.blogCard} onPress={() => handleBlogPress(item)} activeOpacity={0.7}>
-        {cover && <Image source={{ uri: cover }} style={styles.coverImage} resizeMode="cover" />}
+        {cover && !brokenImages.has(cover) && (
+          <Image
+            source={{ uri: cover }}
+            style={styles.coverImage}
+            resizeMode="cover"
+            onError={() => setBrokenImages((prev) => new Set(prev).add(cover))}
+          />
+        )}
 
         <View style={styles.blogContent}>
           <View style={styles.blogHeader}>
@@ -256,7 +295,7 @@ const makeStyles = (COLORS) => StyleSheet.create({
     overflow: 'hidden',
     ...SHADOWS.medium,
   },
-  coverImage: { width: '100%', height: 170 },
+  coverImage: { width: '100%', height: 170, backgroundColor: COLORS.border },
   blogContent: { padding: SPACING.lg },
   blogHeader: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginBottom: SPACING.sm },
   categoryBadge: {

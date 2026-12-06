@@ -13,6 +13,7 @@ import {
 import { pick, keepLocalCopy, types, errorCodes, isErrorWithCode } from '@react-native-documents/picker';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import ReactNativeBlobUtil from 'react-native-blob-util';
+import { usePreventRemove } from '@react-navigation/native';
 import { blogService, isUnauthorizedError } from '../../services';
 import { formatBytes } from '../../utils/format';
 import { FONTS, SPACING, RADIUS, SHADOWS } from '../../theme';
@@ -62,6 +63,13 @@ const imagePickError = (err) => {
   );
 };
 
+// Each section gets a stable key so removing one never shifts text or images into another.
+let sectionSeq = 0;
+const newSection = () => {
+  sectionSeq += 1;
+  return { key: `section-${sectionSeq}`, heading: '', body: '', image: null };
+};
+
 export default function AdminBlogScreen({ navigation }) {
   const { colors: COLORS, gradients: GRADIENTS } = useTheme();
   const styles = React.useMemo(() => makeStyles(COLORS, GRADIENTS), [COLORS, GRADIENTS]);
@@ -70,8 +78,19 @@ export default function AdminBlogScreen({ navigation }) {
   const [content, setContent] = useState('');
   const [category, setCategory] = useState('Mental Health');
   const [coverImage, setCoverImage] = useState(null);
-  const [sections, setSections] = useState([{ heading: '', body: '', image: null }]);
+  const [sections, setSections] = useState(() => [newSection()]);
   const [loading, setLoading] = useState(false);
+  const [published, setPublished] = useState(false);
+
+  // Leaving with unsaved work (system back or header back) asks first, like the web editor
+  const hasDraft = !!(title.trim() || description.trim() || content.trim() || coverImage
+    || sections.some(s => s.heading.trim() || s.body.trim() || s.image));
+  usePreventRemove(hasDraft && !published, ({ data }) => {
+    Alert.alert('Discard changes?', "Your changes to this article haven't been saved.", [
+      { text: 'Keep editing', style: 'cancel' },
+      { text: 'Discard', style: 'destructive', onPress: () => navigation.dispatch(data.action) },
+    ]);
+  });
 
   const pickCoverImage = useCallback(async () => {
     try {
@@ -82,25 +101,25 @@ export default function AdminBlogScreen({ navigation }) {
     }
   }, []);
 
-  const pickSectionImage = useCallback(async (index) => {
+  const pickSectionImage = useCallback(async (key) => {
     try {
       const img = await pickImageAsDataUri(MAX_SECTION_IMAGE_BYTES);
-      setSections(prev => prev.map((s, i) => i === index ? { ...s, image: img } : s));
+      setSections(prev => prev.map(s => (s.key === key ? { ...s, image: img } : s)));
     } catch (err) {
       imagePickError(err);
     }
   }, []);
 
   const addSection = () => {
-    setSections(prev => [...prev, { heading: '', body: '', image: null }]);
+    setSections(prev => [...prev, newSection()]);
   };
 
-  const removeSection = (index) => {
-    setSections(prev => prev.filter((_, i) => i !== index));
+  const removeSection = (key) => {
+    setSections(prev => prev.filter(s => s.key !== key));
   };
 
-  const updateSection = (index, field, value) => {
-    setSections(prev => prev.map((s, i) => i === index ? { ...s, [field]: value } : s));
+  const updateSection = (key, field, value) => {
+    setSections(prev => prev.map(s => (s.key === key ? { ...s, [field]: value } : s)));
   };
 
   const handlePublish = async () => {
@@ -117,7 +136,7 @@ export default function AdminBlogScreen({ navigation }) {
 
       // Sections — embed images as base64 data URIs inside JSON
       const sectionsData = sections
-        .filter(s => s.heading.trim() || s.body.trim())
+        .filter(s => s.heading.trim() || s.body.trim() || s.image)
         .map(s => ({
           heading: s.heading.trim(),
           body: s.body.trim(),
@@ -135,6 +154,7 @@ export default function AdminBlogScreen({ navigation }) {
       }
 
       await blogService.createAdminBlog(formData);
+      setPublished(true); // nothing left to lose: going back must not ask to discard
       Alert.alert('Published!', 'Your article is now live.', [
         { text: 'OK', onPress: () => navigation.goBack() },
       ]);
@@ -240,11 +260,16 @@ export default function AdminBlogScreen({ navigation }) {
       </View>
 
       {sections.map((section, i) => (
-        <View key={i} style={styles.sectionCard}>
+        <View key={section.key} style={styles.sectionCard}>
           <View style={styles.sectionCardHeader}>
             <Text style={styles.sectionNum}>Section {i + 1}</Text>
             {sections.length > 1 && (
-              <TouchableOpacity onPress={() => removeSection(i)}>
+              <TouchableOpacity
+                onPress={() => removeSection(section.key)}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove section ${i + 1}`}
+              >
                 <MaterialIcons name="delete-outline" size={20} color={COLORS.error} />
               </TouchableOpacity>
             )}
@@ -254,7 +279,7 @@ export default function AdminBlogScreen({ navigation }) {
           <TextInput
             style={styles.input}
             value={section.heading}
-            onChangeText={v => updateSection(i, 'heading', v)}
+            onChangeText={v => updateSection(section.key, 'heading', v)}
             placeholder="Section heading…"
             placeholderTextColor={COLORS.textLight}
           />
@@ -263,7 +288,7 @@ export default function AdminBlogScreen({ navigation }) {
           <TextInput
             style={[styles.input, styles.multiline]}
             value={section.body}
-            onChangeText={v => updateSection(i, 'body', v)}
+            onChangeText={v => updateSection(section.key, 'body', v)}
             placeholder="Section content… (**bold**, *italic*, # heading supported)"
             placeholderTextColor={COLORS.textLight}
             multiline
@@ -274,7 +299,7 @@ export default function AdminBlogScreen({ navigation }) {
           {/* Section image */}
           <TouchableOpacity
             style={styles.sectionImagePicker}
-            onPress={() => pickSectionImage(i)}
+            onPress={() => pickSectionImage(section.key)}
             activeOpacity={0.8}
           >
             {section.image ? (

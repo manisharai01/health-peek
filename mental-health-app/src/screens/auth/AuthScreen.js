@@ -5,24 +5,22 @@ import {
   TextInput,
   TouchableOpacity,
   StyleSheet,
+  Platform,
   ScrollView,
   ActivityIndicator,
   Alert,
   Image,
   StatusBar,
-  Dimensions,
   Animated,
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
 import { useAuth } from '../../context/AuthContext';
 import { KeyboardAvoider } from '../../components/CommonComponents';
-
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 import { FONTS, SPACING, RADIUS, SHADOWS } from '../../theme';
 import { useTheme } from '../../context/ThemeContext';
 
-const { width, height } = Dimensions.get('window');
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function AuthScreen() {
   const { colors: COLORS, gradients: GRADIENTS } = useTheme();
@@ -275,7 +273,7 @@ export default function AuthScreen() {
             </TouchableOpacity>
 
             <View style={styles.privacyRow}>
-              <MaterialIcons name="security" size={14} color={COLORS.textLight} style={{ marginRight: 6 }} />
+              <MaterialIcons name="security" size={14} color={COLORS.textLight} style={styles.privacyIcon} />
               <Text style={styles.privacyNote}>
                 Encrypted in transit and stored securely on our server. Only you can see your analyses.
               </Text>
@@ -289,6 +287,7 @@ export default function AuthScreen() {
 
 const makeStyles = (COLORS, GRADIENTS) => StyleSheet.create({
   flex1: { flex: 1 },
+  privacyIcon: { marginRight: 6 },
   container: {
     flex: 1,
     backgroundColor: COLORS.darkBg,

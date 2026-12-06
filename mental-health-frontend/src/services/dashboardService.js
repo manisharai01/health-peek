@@ -66,7 +66,8 @@ export class DashboardService extends ApiService {
   async downloadReport(type, timeRange = '30d') {
     const report = REPORTS[type];
     if (!report) throw new ApiError('Unknown report type.');
-    const params = new URLSearchParams({ time_range: timeRange });
+    // tz_offset lets the server group days by the user's local calendar (same as /stats)
+    const params = new URLSearchParams({ time_range: timeRange, tz_offset: String(getTzOffset()) });
     const fallback = `Health_Peek_${report.name}_${RANGE_LABELS[timeRange] || timeRange}_${today()}.pdf`;
     return this.download(`${report.path}?${params}`, fallback, { timeout: UPLOAD_TIMEOUT_MS });
   }

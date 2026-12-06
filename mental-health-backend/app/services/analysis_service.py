@@ -108,7 +108,7 @@ class AnalysisService:
     async def _range_docs(self, user_id: str, time_range: str) -> List[Dict]:
         self._get_collections()
         projection = {"_id": 0, "timestamp": 1, "sentiment": 1, "confidence": 1, "compound": 1,
-                      "emotions": 1, "source": 1}
+                      "emotions": 1, "source": 1, "risk_level": 1}
         cursor = (self.analysis_collection.find(self._query(user_id, time_range, True), projection)
                   .sort("timestamp", -1).limit(DASHBOARD_DOC_LIMIT))
         return await cursor.to_list(length=DASHBOARD_DOC_LIMIT)
@@ -160,6 +160,15 @@ class AnalysisService:
             risk_level = "High"
             description = ("Your recent messages carry a lot of difficult feelings. Consider reaching out to someone "
                            "you trust or a professional — you don't have to handle this alone.")
+
+        # Explicit suicide/self-harm language outranks the average mood: one such message in the period
+        # must not read as "Low" risk just because the other messages were cheerful.
+        crisis = sum(1 for d in docs if d.get("risk_level") == "high")
+        if crisis:
+            risk_level = "High"
+            description = (f"{crisis} message{'s' if crisis != 1 else ''} in this period included language about "
+                           "suicide or self-harm. If you're struggling, please reach out to someone you trust or a "
+                           "free, confidential helpline — you don't have to go through this alone.")
 
         local_days = {to_local(d["timestamp"], tz_offset).date() for d in docs if d.get("timestamp")}
         if time_range == "all":

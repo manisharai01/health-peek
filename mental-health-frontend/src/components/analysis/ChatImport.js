@@ -8,7 +8,7 @@ import {
 } from '../../services/analysisService';
 import { useAuth } from '../../context/AuthContext';
 import { LoadingSpinner, ErrorAlert } from '../common';
-import ChatAnalysisResults from './ChatAnalysisResults';
+import ChatAnalysisResults, { chatFormatName } from './ChatAnalysisResults';
 import { LANGUAGE_OPTIONS } from '../../constants/languages';
 import './ChatImport.css';
 
@@ -33,8 +33,6 @@ const formatShortDate = (value) => {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : date.toLocaleDateString();
 };
-
-const titleCase = (s) => String(s || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 
 const progressMessage = (progress) => {
   if (!progress) return 'Starting the analysis… (the free server can take a few seconds to wake up)';
@@ -386,7 +384,7 @@ Examples:
                   </button>
                 )}
                 <p className="preview-meta">
-                  {preview.format_detected && <>Detected: {titleCase(preview.format_detected)} · </>}
+                  {preview.format_detected && <>Detected: {chatFormatName(preview.format_detected)} · </>}
                   {typeof preview.total_messages === 'number' && <>{preview.total_messages.toLocaleString()} messages found{fileInfo && chatContent.length > 300000 ? ' in the first part' : ''}</>}
                   {dateStart && <> · {dateStart} → {dateEnd || dateStart}</>}
                 </p>

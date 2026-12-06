@@ -20,6 +20,8 @@ export function AuthProvider({ children }) {
   const [token, setToken] = useState(null);
   const [loading, setLoading] = useState(true);
   const mounted = useRef(true);
+  // Tracks the session synchronously, so late responses can't resurrect or re-expire a session.
+  const signedIn = useRef(false);
 
   useEffect(() => {
     mounted.current = true;
@@ -29,7 +31,8 @@ export function AuthProvider({ children }) {
   // Session expiry anywhere in the app (any 401 except login/register) logs the user out once.
   useEffect(() => {
     setUnauthorizedHandler(async () => {
-      if (!mounted.current) return;
+      if (!mounted.current || !signedIn.current) return;
+      signedIn.current = false;
       setUser(null);
       setToken(null);
       Alert.alert('Session expired', 'Your session expired. Please sign in again.');
@@ -40,7 +43,7 @@ export function AuthProvider({ children }) {
   const refreshUser = useCallback(async () => {
     try {
       const fresh = await authService.getCurrentUser();
-      if (!mounted.current || !fresh) return null;
+      if (!mounted.current || !signedIn.current || !fresh) return null;
       const merged = pickUser(fresh);
       setUser(merged);
       await authService.saveUser(merged);
@@ -57,6 +60,7 @@ export function AuthProvider({ children }) {
         const savedToken = await authService.getToken();
         const savedUser = await authService.getUser();
         if (savedToken) {
+          signedIn.current = true;
           setToken(savedToken);
           setUser(pickUser(savedUser) || { email: '' });
           // Refresh profile (image, admin flag) in the background without blocking startup.
@@ -72,6 +76,7 @@ export function AuthProvider({ children }) {
 
   const login = useCallback(async (email, password) => {
     const data = await authService.login(email, password);
+    signedIn.current = true;
     setToken(data.access_token);
     setUser(pickUser(data.user));
     return data;
@@ -79,12 +84,14 @@ export function AuthProvider({ children }) {
 
   const register = useCallback(async (email, password, name) => {
     const data = await authService.register(email, password, name);
+    signedIn.current = true;
     setToken(data.access_token);
     setUser(pickUser(data.user));
     return data;
   }, []);
 
   const logout = useCallback(async () => {
+    signedIn.current = false;
     await authService.logout();
     setUser(null);
     setToken(null);

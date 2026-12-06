@@ -273,7 +273,10 @@ class LanguageService:
         # Statistical detectors are unreliable on very short chat messages: default to English
         if len(words) < 4:
             romanised = self._detect_romanised_indic(text)
-            return (romanised, 0.6) if romanised else ("en", 0.6)
+            if romanised:
+                return romanised, 0.6
+            short = self._detect_short_european(words)
+            return (short, 0.6) if short else ("en", 0.6)
 
         # 3. Library-based detection for Latin-script languages
         lib_lang, lib_conf = self._detect_by_library(text)
@@ -347,6 +350,26 @@ class LanguageService:
         "so", "just", "have", "has", "had", "will", "would", "can", "could", "im", "i'm", "it's",
         "dont", "don't", "really", "very", "too", "about", "from", "if", "all", "there", "here",
     })
+
+    # Distinctive function words that identify very short European-language messages
+    # ("Je suis triste", "Estoy muy feliz") where statistical detection is unreliable
+    _SHORT_TEXT_MARKERS = {
+        "es": frozenset({"estoy", "muy", "soy", "eres", "estoy", "estamos", "hoy", "gracias", "muchas"}),
+        "fr": frozenset({"je", "suis", "très", "c'est", "j'ai", "vous", "merci", "beaucoup", "trop"}),
+        "de": frozenset({"ich", "bin", "sehr", "nicht", "bist", "danke", "heute", "mir"}),
+        "pt": frozenset({"estou", "muito", "sou", "você", "obrigado", "obrigada", "hoje"}),
+        "it": frozenset({"sono", "molto", "sei", "grazie", "oggi", "ciao"}),
+    }
+
+    def _detect_short_european(self, words: List[str]) -> Optional[str]:
+        if not words or any(w in self._ENGLISH_FUNCTION_WORDS for w in words):
+            return None
+        best, best_hits = None, 0
+        for code, markers in self._SHORT_TEXT_MARKERS.items():
+            hits = sum(1 for w in words if w in markers)
+            if hits > best_hits and code in SUPPORTED_LANGUAGES:
+                best, best_hits = code, hits
+        return best
 
     def _english_ratio(self, words: List[str]) -> float:
         if not words:

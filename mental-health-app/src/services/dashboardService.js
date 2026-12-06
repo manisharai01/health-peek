@@ -113,7 +113,8 @@ const dashboardService = {
     const token = await AsyncStorage.getItem(CONFIG.TOKEN_KEY);
     if (!token) throw new Error('Not authenticated. Please sign in again.');
 
-    const url = `${CONFIG.API_URL}${endpoint}?time_range=${encodeURIComponent(timeRange)}`;
+    const url = `${CONFIG.API_URL}${endpoint}?time_range=${encodeURIComponent(timeRange)}` +
+      `&tz_offset=${new Date().getTimezoneOffset()}`;
     const fileName = sanitize(`${type}_report_${timeRange}.pdf`);
     const filePath = `${targetDir()}/${fileName}`;
 

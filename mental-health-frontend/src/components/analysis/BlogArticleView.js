@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
+import { isRenderableImage } from '../../utils/image';
 import './BlogPage.css';
 
 /** Copy text to the clipboard; resolves false when the browser refuses. */
@@ -27,6 +28,28 @@ export const copyToClipboard = async (text) => {
     return false;
   }
 };
+
+/** Keep single line breaks as typed (matches how the mobile app shows articles). */
+export const preserveLineBreaks = (text) =>
+  String(text || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/([^\n])\n(?=[^\n])/g, '$1  \n');
+
+const hideImage = (e) => {
+  e.currentTarget.style.display = 'none';
+};
+
+/** Sections are [{heading, body, image?, tips?}]; older posts may use sectionDescription / sectionImage. */
+const normalizeSections = (sections) =>
+  (Array.isArray(sections) ? sections : [])
+    .filter((s) => s && typeof s === 'object')
+    .map((s) => ({
+      heading: typeof s.heading === 'string' ? s.heading.trim() : '',
+      body: String(s.body || s.sectionDescription || s.content || '').trim(),
+      image: [s.image, s.sectionImage].find(isRenderableImage) || null,
+      tips: Array.isArray(s.tips) ? s.tips.filter((t) => typeof t === 'string' && t.trim()) : [],
+    }))
+    .filter((s) => s.heading || s.body || s.image || s.tips.length);
 
 const formatLongDate = (value) => {
   const d = value ? new Date(value) : null;
@@ -63,6 +86,8 @@ const BlogArticleView = ({ blog, onClose, onLike, isLiked, isLiking = false }) =
   };
 
   const date = formatLongDate(blog.created_at);
+  const sections = normalizeSections(blog.sections);
+  const coverImage = isRenderableImage(blog.cover_image) ? blog.cover_image : null;
 
   return (
     <div className="blog-article-view">
@@ -91,15 +116,9 @@ const BlogArticleView = ({ blog, onClose, onLike, isLiked, isLiking = false }) =
         </div>
       </div>
 
-      {blog.cover_image && (
+      {coverImage && (
         <div className="article-hero">
-          <img
-            src={blog.cover_image}
-            alt=""
-            onError={(e) => {
-              e.currentTarget.style.display = 'none';
-            }}
-          />
+          <img src={coverImage} alt="" onError={hideImage} />
         </div>
       )}
 
@@ -114,9 +133,39 @@ const BlogArticleView = ({ blog, onClose, onLike, isLiked, isLiking = false }) =
           </div>
         </header>
 
-        <div className="article-content-body">
-          <ReactMarkdown>{blog.content || ''}</ReactMarkdown>
-        </div>
+        {blog.content && (
+          <div className="article-content-body">
+            <ReactMarkdown>{preserveLineBreaks(blog.content)}</ReactMarkdown>
+          </div>
+        )}
+
+        {sections.map((section, index) => (
+          <section key={`${index}-${section.heading}`} className="article-part">
+            {section.heading && <h2 className="article-part-heading">{section.heading}</h2>}
+            {section.image && (
+              <img className="article-part-image" src={section.image} alt="" loading="lazy" onError={hideImage} />
+            )}
+            {section.body && (
+              <div className="article-content-body article-part-body">
+                <ReactMarkdown>{preserveLineBreaks(section.body)}</ReactMarkdown>
+              </div>
+            )}
+            {section.tips.length > 0 && (
+              <ul className="article-part-tips" aria-label="Tips">
+                {section.tips.map((tip, tipIndex) => (
+                  <li key={tipIndex}>
+                    <span aria-hidden="true">💡</span>
+                    <span>{tip}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        ))}
+
+        {!blog.content && sections.length === 0 && (
+          <p className="article-empty-body">This article doesn&apos;t have any more content yet.</p>
+        )}
 
         <footer className="article-body-footer">
           <div className="article-disclaimer">
