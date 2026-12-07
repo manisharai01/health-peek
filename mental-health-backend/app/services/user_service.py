@@ -1,3 +1,4 @@
+import asyncio
 from motor.motor_asyncio import AsyncIOMotorCollection
 from bson import ObjectId
 from typing import Dict, Optional
@@ -10,6 +11,10 @@ from ..core.security import hash_password, verify_password
 from ..utils.serialization import utcnow
 
 logger = logging.getLogger(__name__)
+
+# Checked when the email is unknown, so a missing account takes as long to reject as a wrong
+# password (no finding out which emails are registered by timing the login).
+_DUMMY_HASH = hash_password("not-a-real-password")
 
 
 def normalize_email(email: str) -> str:
@@ -62,7 +67,8 @@ class UserService:
         full_name = (user_data.full_name or "").strip() or None
         user_doc = {
             "email": email,
-            "password": hash_password(user_data.password),
+            # PBKDF2 is deliberately slow: run it off the event loop so other requests aren't stalled
+            "password": await asyncio.to_thread(hash_password, user_data.password),
             "full_name": full_name,
             "profile_image": user_data.profile_image,
             "created_at": utcnow(),
@@ -76,7 +82,9 @@ class UserService:
     async def authenticate_user(self, email: str, password: str) -> Optional[Dict]:
         """Authenticate user credentials"""
         user = await self.find_by_email(email)
-        if not user or not verify_password(password, user.get("password", "")):
+        stored = (user or {}).get("password") or _DUMMY_HASH
+        valid = await asyncio.to_thread(verify_password, password, stored)
+        if not user or not valid:
             return None
         if not user.get("is_active", True):
             return None

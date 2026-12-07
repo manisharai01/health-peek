@@ -5,6 +5,8 @@ body {
     sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  /* Long unbroken text people paste (links, IDs) wraps instead of spilling out of cards on small screens */
+  overflow-wrap: break-word;
 }
 
 code {
