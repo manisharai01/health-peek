@@ -38,6 +38,9 @@ export default function AnalyzeScreen({ navigation }) {
   const [recordDuration, setRecordDuration] = useState('00:00');
   // null = not checked yet, true/false = server reported availability
   const [voiceAvailable, setVoiceAvailable] = useState(null);
+  // A new result scrolls into view: on smaller phones it would otherwise land below the fold
+  const scrollRef = useRef(null);
+  const scrollToResult = useRef(false);
   const audioRecorderPlayer = useRef(new AudioRecorderPlayer()).current;
   const recordingRef = useRef(false);
 
@@ -67,7 +70,7 @@ export default function AnalyzeScreen({ navigation }) {
       PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
       {
         title: 'Microphone permission',
-        message: 'Health Peek needs the microphone to record a short voice note for analysis. Audio is only used for this analysis.',
+        message: "Health Peek needs the microphone to record a short voice note. A speech-to-text service turns it into text for the analysis; the audio itself isn't saved.",
         buttonPositive: 'Allow',
         buttonNegative: 'Not now',
       },
@@ -137,6 +140,7 @@ export default function AnalyzeScreen({ navigation }) {
     try {
       const data = await voiceService.analyzeAudio(filePath);
       if (data?.text) {
+        scrollToResult.current = true;
         setResult(data);
         addAnalysis(data.text, data);
       } else {
@@ -169,6 +173,7 @@ export default function AnalyzeScreen({ navigation }) {
 
     try {
       const data = await analysisService.analyzeMessage(trimmed);
+      scrollToResult.current = true;
       setResult(data);
       addAnalysis(trimmed, data);
     } catch (err) {
@@ -184,12 +189,19 @@ export default function AnalyzeScreen({ navigation }) {
     setError(null);
   };
 
+  const handleResultLayout = useCallback((e) => {
+    if (!scrollToResult.current) return;
+    scrollToResult.current = false;
+    scrollRef.current?.scrollTo({ y: Math.max(0, e.nativeEvent.layout.y - SPACING.md), animated: true });
+  }, []);
+
   return (
     <KeyboardAvoidingView
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView
+        ref={scrollRef}
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
@@ -320,6 +332,8 @@ export default function AnalyzeScreen({ navigation }) {
                   disabled={voiceProcessing || voiceAvailable === null}
                   activeOpacity={0.8}
                   style={styles.voiceRecordBtnOuter}
+                  accessibilityRole="button"
+                  accessibilityLabel={isRecording ? 'Stop recording and analyze' : 'Start recording'}
                 >
                   <LinearGradient
                     colors={isRecording ? ['#ef4444', '#dc2626'] : GRADIENTS.primaryButton}
@@ -350,14 +364,20 @@ export default function AnalyzeScreen({ navigation }) {
               )}
             </View>
 
-            {/* Voice transcription in result */}
-            {result?.text && (
+          </>
+        )}
+
+        {/* Result (with the transcription for voice) */}
+        {result && (
+          <View onLayout={handleResultLayout}>
+            {mode === 'voice' && result.text ? (
               <View style={styles.transcriptionCard}>
                 <Text style={styles.transcriptionLabel}>Transcription</Text>
                 <Text style={styles.transcriptionText}>"{result.text}"</Text>
               </View>
-            )}
-          </>
+            ) : null}
+            <AnalysisResultCard result={result} />
+          </View>
         )}
 
         {/* Quick Actions */}
@@ -385,8 +405,6 @@ export default function AnalyzeScreen({ navigation }) {
           </TouchableOpacity>
         </View>
 
-        {/* Result */}
-        {result && <AnalysisResultCard result={result} />}
       </ScrollView>
 
       <LoadingOverlay visible={loading} message="Analyzing message..." />

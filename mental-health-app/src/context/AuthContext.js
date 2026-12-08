@@ -97,6 +97,15 @@ export function AuthProvider({ children }) {
     setToken(null);
   }, []);
 
+  /** Delete the account on the server, then sign out here. Throws, still signed in, if it wasn't deleted. */
+  const deleteAccount = useCallback(async (password) => {
+    await authService.deleteAccount(password);
+    signedIn.current = false;
+    setUser(null);
+    setToken(null);
+    Alert.alert('Account deleted', 'Your account and all of its data have been deleted.');
+  }, []);
+
   const updateUser = useCallback((updatedUser) => {
     const next = pickUser(updatedUser);
     setUser(next);
@@ -111,6 +120,7 @@ export function AuthProvider({ children }) {
     login,
     register,
     logout,
+    deleteAccount,
     updateUser,
     refreshUser,
   };

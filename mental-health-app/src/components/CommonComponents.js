@@ -92,7 +92,7 @@ export function ConfirmDialog({ visible, title, message, onConfirm, onCancel, co
 
 // Android 15+ draws apps edge-to-edge (targetSdk 35+), so the window no longer shrinks for the
 // keyboard; pad the content there, as on iOS. Older Android versions resize the window themselves.
-const KEYBOARD_BEHAVIOR =
+export const KEYBOARD_BEHAVIOR =
   Platform.OS === 'ios' || (Platform.OS === 'android' && Platform.Version >= 35) ? 'padding' : undefined;
 
 /**

@@ -32,6 +32,7 @@ _mock_client = AsyncMongoMockClient()
 async def _fake_connect():
     db_module.database.client = _mock_client
     db_module.database.database = _mock_client["health_peek_test"]
+    await db_module.ensure_indexes()
 
 
 async def _fake_close():

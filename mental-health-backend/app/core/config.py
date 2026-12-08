@@ -66,5 +66,18 @@ class Settings:
     MAX_CHAT_CHUNK_CHARS = int(os.getenv("MAX_CHAT_CHUNK_CHARS", "1000000"))
     # Your own messages from one import that are added to the dashboard history (most recent kept)
     MAX_HISTORY_DOCS_PER_IMPORT = int(os.getenv("MAX_HISTORY_DOCS_PER_IMPORT", "20000"))
+    # One chat import: at most this many parts / characters in all (the apps accept 60 MB files),
+    # and a user can upload this many chats at the same time
+    MAX_CHAT_PARTS = int(os.getenv("MAX_CHAT_PARTS", "100"))
+    MAX_CHAT_TOTAL_CHARS = int(os.getenv("MAX_CHAT_TOTAL_CHARS", "64000000"))
+    MAX_ACTIVE_CHAT_UPLOADS = 2
+
+    # Request body limits in bytes (counted as the body arrives, so chunked uploads can't skip them).
+    # Text is at most 4 bytes per character once encoded as UTF-8 JSON.
+    MAX_REQUEST_BYTES = 1024 * 1024
+    MAX_PROFILE_REQUEST_BYTES = MAX_PROFILE_IMAGE_CHARS + 64 * 1024
+    MAX_CHAT_PART_REQUEST_BYTES = MAX_CHAT_CHUNK_CHARS * 4 + 64 * 1024
+    MAX_CHAT_IMPORT_REQUEST_BYTES = MAX_CHAT_IMPORT_CHARS * 4 + 64 * 1024
+    MAX_AUDIO_REQUEST_BYTES = MAX_AUDIO_BYTES + 1024 * 1024
 
 settings = Settings()

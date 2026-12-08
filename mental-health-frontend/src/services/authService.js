@@ -88,6 +88,14 @@ export class AuthService extends ApiService {
     });
   }
 
+  /** Permanently delete the account and everything stored for it; the password confirms it's the owner. */
+  async deleteAccount(password) {
+    return this.request('/auth/account', {
+      method: 'DELETE',
+      body: JSON.stringify({ password }),
+    });
+  }
+
   // ── Local session storage ───────────────────────────────────────────────
   setAuthToken(token) {
     try {

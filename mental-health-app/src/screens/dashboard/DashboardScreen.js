@@ -164,7 +164,9 @@ export default function DashboardScreen({ navigation }) {
       }
     >
       <TimeRangeSelector value={timeRange} onChange={setTimeRange} options={CONFIG.REPORT_TIME_RANGES} />
-      <ErrorBanner message={error} onDismiss={() => setError(null)} />
+      {/* A failed refresh over data already shown. With nothing loaded, the card below says it (and
+          dismissing a banner there would also remove its "Try again", leaving an empty screen). */}
+      {stats && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
 
       <TouchableOpacity
         style={styles.suggestionsBtn}
@@ -187,6 +189,7 @@ export default function DashboardScreen({ navigation }) {
         <View style={styles.emptyCard}>
           <MaterialIcons name="cloud-off" size={40} color={COLORS.textLight} />
           <Text style={styles.emptyTitle}>Couldn't load your dashboard</Text>
+          <Text style={styles.emptyText}>{error}</Text>
           <TouchableOpacity style={styles.primaryBtn} onPress={loadData}>
             <Text style={styles.primaryBtnText}>Try again</Text>
           </TouchableOpacity>
@@ -448,10 +451,11 @@ const makeStyles = (COLORS) => StyleSheet.create({
   cardSubtitle: { ...FONTS.regular, fontSize: FONTS.sizes.sm, color: COLORS.textSecondary, marginTop: -SPACING.sm, marginBottom: SPACING.md },
   cardFootnote: { ...FONTS.regular, fontSize: FONTS.sizes.xs, color: COLORS.textLight, marginTop: SPACING.xs },
   distRow: { flexDirection: 'row', alignItems: 'center', marginBottom: SPACING.sm },
-  distLabel: { ...FONTS.semiBold, fontSize: FONTS.sizes.sm, width: 70 },
+  // minWidth, not width: with large system text "Positive" and "82%" need more room (else split mid-word)
+  distLabel: { ...FONTS.semiBold, fontSize: FONTS.sizes.sm, minWidth: 70 },
   distBarTrack: { flex: 1, height: 10, backgroundColor: COLORS.background, borderRadius: 5, marginHorizontal: SPACING.sm, overflow: 'hidden' },
   distBarFill: { height: 10, borderRadius: 5 },
-  distPct: { ...FONTS.medium, fontSize: FONTS.sizes.sm, color: COLORS.text, width: 40, textAlign: 'right' },
+  distPct: { ...FONTS.medium, fontSize: FONTS.sizes.sm, color: COLORS.text, minWidth: 40, textAlign: 'right' },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm },
   chip: {
     backgroundColor: COLORS.primaryLight + '20',

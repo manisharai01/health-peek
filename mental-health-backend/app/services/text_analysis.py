@@ -380,7 +380,7 @@ SUPPORT_RESOURCES: List[Dict] = [
      "region": "India", "url": "https://icallhelpline.org"},
     {"name": "AASRA", "contact": "+91 98204 66726",
      "description": "24x7 crisis and suicide-prevention helpline.",
-     "region": "India", "url": "http://www.aasra.info"},
+     "region": "India", "url": "https://www.aasra.info"},
     {"name": "988 Suicide & Crisis Lifeline", "contact": "988",
      "description": "Call or text 988, 24/7.", "region": "United States", "url": "https://988lifeline.org"},
     {"name": "Samaritans", "contact": "116 123",

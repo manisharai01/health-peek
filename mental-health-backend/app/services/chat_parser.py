@@ -46,12 +46,14 @@ _TG_INLINE = re.compile(rf"^\[(?P<date>{_DATE})\s+(?P<time>{_TIME}){_AMPM}\]\s*(
 # DiscordChatExporter TXT header: "[12/31/2023 10:30 PM] name"
 _DISCORD_HEADER = re.compile(rf"^\[(?P<date>{_DATE})\s+(?P<time>{_TIME}){_AMPM}\]\s+(?P<sender>[^:\[\]]{{1,80}})$")
 # Generic with ISO-ish timestamp: "[2023-12-31 22:30:45] Name: text" or "2023-12-31T22:30 Name: text"
+# (These patterns run on every line of an upload. Each run of spaces has exactly one way to match,
+# so a crafted line can't make the regex engine backtrack for minutes.)
 _GENERIC_TS = re.compile(
     r"^\[?(?P<ts>\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}[./\-]\d{1,2}[./\-]\d{2,4}[ ,]+\d{1,2}:\d{2}(?::\d{2})?)\]?"
-    r"\s*[-–]?\s*(?P<sender>[^:\n]{1,60}?):\s+(?P<text>.*)$"
+    r"[ \t]*(?:[-–][ \t]*)?(?P<sender>[^:\s][^:\n]{0,59}?):\s+(?P<text>.*)$"
 )
 # Plain "Name: text"
-_GENERIC_PLAIN = re.compile(r"^(?P<sender>[^:\n]{1,40}?):\s+(?P<text>.*\S.*)$")
+_GENERIC_PLAIN = re.compile(r"^(?P<sender>[^:\n]{1,40}?):\s+(?P<text>\S.*)$")
 
 _SENDER_SPLIT = re.compile(r"^(?P<sender>[^:]{1,80}?):\s?(?P<text>.*)$", re.DOTALL)
 
@@ -67,7 +69,7 @@ _DELETED_RE = re.compile(
     r"waiting for this message.*|this message has been deleted\.?)$",
     re.IGNORECASE,
 )
-_EDITED_SUFFIX = re.compile(r"\s*<this message was edited>\s*$", re.IGNORECASE)
+_EDITED_SUFFIX = re.compile(r"<this message was edited>\s*$", re.IGNORECASE)  # surrounding spaces: .strip()
 
 # System notices that look like "Name: text" lines but are not messages
 _SYSTEM_SENDERS = re.compile(
@@ -85,6 +87,16 @@ def _clean_sender(sender: str) -> str:
     sender = _INVISIBLE_RE.sub("", sender).strip()
     sender = re.sub(r"^~\s*", "", sender)  # WhatsApp marks non-contacts as "~ Name"
     return re.sub(r"\s+", " ", sender).strip()
+
+
+def _close(messages: List[Dict], current: Optional[Dict]) -> None:
+    """
+    Finish a message. While parsing, a message keeps its lines in a list that is joined once here:
+    adding each line to a growing string would copy the whole message for every line.
+    """
+    if current is not None:
+        current["message"] = "\n".join(current["message"])
+        messages.append(current)
 
 
 def _classify(text: str) -> Tuple[str, str]:
@@ -273,9 +285,8 @@ class ChatParser:
             m = ChatParser._wa_match(stripped) if stripped else None
             ts = _to_datetime(m.group("date"), m.group("time"), m.group("ampm"), date_order) if m else None
             if m and ts:
-                if current:
-                    messages.append(current)
-                    current = None
+                _close(messages, current)
+                current = None
                 rest = m.group("rest")
                 split = _SENDER_SPLIT.match(rest)
                 if not split or _SYSTEM_SENDERS.search(split.group("sender")) or len(split.group("sender")) > 60:
@@ -283,11 +294,13 @@ class ChatParser:
                 sender = _clean_sender(split.group("sender"))
                 if not sender:
                     continue
-                current = {"timestamp": ts, "sender": sender, "message": split.group("text").strip(), "platform": platform}
+                first = split.group("text").strip()
+                current = {"timestamp": ts, "sender": sender, "message": [first] if first else [], "platform": platform}
             elif current is not None:
-                current["message"] += "\n" + line.strip() if current["message"] else line.strip()
-        if current:
-            messages.append(current)
+                text = line.strip()
+                if current["message"] or text:  # blank lines before the text are dropped, later ones kept
+                    current["message"].append(text)
+        _close(messages, current)
         return ChatParser._finalise(messages), date_order
 
     # ── Telegram ─────────────────────────────────────────────────────────────
@@ -339,18 +352,17 @@ class ChatParser:
             m = header or inline
             ts = _to_datetime(m.group("date"), m.group("time"), m.group("ampm"), date_order) if m else None
             if m and ts:
-                if current:
-                    messages.append(current)
+                _close(messages, current)
                 if header:
-                    current = {"timestamp": ts, "sender": _clean_sender(header.group("sender")), "message": "", "platform": "telegram"}
+                    current = {"timestamp": ts, "sender": _clean_sender(header.group("sender")), "message": [], "platform": "telegram"}
                 else:
                     split = _SENDER_SPLIT.match(inline.group("rest"))
+                    first = split.group("text").strip()
                     current = {"timestamp": ts, "sender": _clean_sender(split.group("sender")),
-                               "message": split.group("text").strip(), "platform": "telegram"}
+                               "message": [first] if first else [], "platform": "telegram"}
             elif current is not None and stripped:
-                current["message"] = f"{current['message']}\n{stripped}" if current["message"] else stripped
-        if current:
-            messages.append(current)
+                current["message"].append(stripped)
+        _close(messages, current)
         return ChatParser._finalise([m for m in messages if m["message"]]), date_order
 
     # ── Discord ──────────────────────────────────────────────────────────────
@@ -368,13 +380,11 @@ class ChatParser:
             m = _DISCORD_HEADER.match(stripped)
             ts = _to_datetime(m.group("date"), m.group("time"), m.group("ampm"), date_order) if m else None
             if m and ts:
-                if current:
-                    messages.append(current)
-                current = {"timestamp": ts, "sender": _clean_sender(m.group("sender")), "message": "", "platform": "discord"}
+                _close(messages, current)
+                current = {"timestamp": ts, "sender": _clean_sender(m.group("sender")), "message": [], "platform": "discord"}
             elif current is not None and stripped and not stripped.startswith("{Attachments}"):
-                current["message"] = f"{current['message']}\n{stripped}" if current["message"] else stripped
-        if current:
-            messages.append(current)
+                current["message"].append(stripped)
+        _close(messages, current)
         return ChatParser._finalise([m for m in messages if m["message"]]), date_order
 
     # ── Generic ──────────────────────────────────────────────────────────────
@@ -393,21 +403,18 @@ class ChatParser:
             ts = _parse_generic_ts(m.group("ts")) if m else None
             if m and ts:
                 timestamps_found += 1
-                if current:
-                    messages.append(current)
+                _close(messages, current)
                 current = {"timestamp": ts, "sender": _clean_sender(m.group("sender")),
-                           "message": m.group("text").strip(), "platform": "generic"}
+                           "message": [m.group("text").strip()], "platform": "generic"}
                 continue
             p = _GENERIC_PLAIN.match(stripped)
             if p and not re.search(r"https?$|^\d+$", p.group("sender").strip()) and len(p.group("sender").split()) <= 5:
-                if current:
-                    messages.append(current)
+                _close(messages, current)
                 current = {"timestamp": None, "sender": _clean_sender(p.group("sender")),
-                           "message": p.group("text").strip(), "platform": "generic"}
+                           "message": [p.group("text").strip()], "platform": "generic"}
             elif current is not None:
-                current["message"] += "\n" + stripped
-        if current:
-            messages.append(current)
+                current["message"].append(stripped)
+        _close(messages, current)
 
         has_timestamps = bool(messages) and timestamps_found >= 0.8 * len(messages)
         if not has_timestamps:

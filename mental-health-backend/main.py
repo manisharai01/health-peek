@@ -22,6 +22,23 @@ from app.utils.logging import setup_logging  # noqa: E402
 logger = setup_logging()
 
 
+async def warn_unclaimed_admin_emails() -> None:
+    """
+    ADMIN_EMAILS grants admin rights to whoever owns the account with that email. Emails aren't
+    verified, so an address in the list with no account yet can be registered by anyone: say so.
+    """
+    from app.services.user_service import user_service
+    for email in sorted(settings.ADMIN_EMAILS):
+        try:
+            if not await user_service.find_by_email(email):
+                name, _, domain = email.partition("@")
+                logger.warning("ADMIN_EMAILS lists %s***@%s, which has no account yet. Register it now "
+                               "(whoever signs up with it becomes an admin) or remove it.", name[:2], domain)
+        except Exception as e:
+            logger.warning(f"Could not check ADMIN_EMAILS accounts: {e}")
+            return
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan events"""
@@ -48,12 +65,15 @@ async def lifespan(app: FastAPI):
     if os.getenv("DISABLE_RSS_WARMUP", "false").lower() != "true":
         from app.services.rss_service import warm_cache
         warmup = asyncio.create_task(warm_cache())
+    cleanup = asyncio.create_task(analysis.purge_stale_imports())
+    await warn_unclaimed_admin_emails()
 
     yield
 
     logger.info("Shutting down...")
-    if warmup and not warmup.done():
-        warmup.cancel()
+    for task in (warmup, cleanup):
+        if task and not task.done():
+            task.cancel()
     await close_mongo_connection()
 
 
@@ -62,35 +82,43 @@ app = FastAPI(
     version=settings.API_VERSION,
     description=settings.API_DESCRIPTION,
     lifespan=lifespan,
+    # Request bodies are counted as they arrive (chunked uploads included) and cut off with a 413
+    # past this size, so nobody can fill the 512 MB instance's memory. Routes that take uploads
+    # (chat parts, audio, blog images, profile pictures) set their own, larger limit.
+    max_body_size=settings.MAX_REQUEST_BYTES,
 )
 
-MAX_BODY_BYTES = 25 * 1024 * 1024   # largest legitimate request: a blog post with images (~12 MB)
+SECURITY_HEADERS = [
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"DENY"),
+    (b"referrer-policy", b"no-referrer"),
+    (b"strict-transport-security", b"max-age=31536000"),
+]
 
 
-class BodySizeLimitMiddleware:
-    """Reject oversized requests before their body is read into memory (512 MB instances)."""
+class SecurityHeadersMiddleware:
+    """Standard hardening headers on every response (JSON and PDFs only: nothing to frame or sniff)."""
 
-    def __init__(self, app, max_bytes: int):
+    def __init__(self, app):
         self.app = app
-        self.max_bytes = max_bytes
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
-            for name, value in scope.get("headers", []):
-                if name == b"content-length":
-                    try:
-                        too_large = int(value) > self.max_bytes
-                    except ValueError:
-                        too_large = False
-                    if too_large:
-                        response = JSONResponse(status_code=413, content={"detail": "Request is too large."})
-                        await response(scope, receive, send)
-                        return
-                    break
-        await self.app(scope, receive, send)
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                present = {name.lower() for name, _ in headers}
+                headers.extend(h for h in SECURITY_HEADERS if h[0] not in present)
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
 
 
-app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_BODY_BYTES)
+app.add_middleware(SecurityHeadersMiddleware)
 
 # The API authenticates with bearer tokens (no cookies), so any origin may call it.
 # (Added last so it wraps everything else and error responses also carry CORS headers.)

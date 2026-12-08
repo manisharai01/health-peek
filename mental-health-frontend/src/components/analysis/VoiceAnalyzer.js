@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { voiceService } from '../../services';
 import { MAX_AUDIO_BYTES } from '../../services/voiceService';
 import { useAnalysis } from '../../context/AnalysisContext';
@@ -86,8 +86,8 @@ const VoiceAnalyzer = () => {
     }
   };
 
-  useEffect(() => {
-    mountedRef.current = true;
+  const checkEngine = useCallback(() => {
+    setEngine({ state: 'checking', name: null });
     voiceService
       .getStatus()
       .then((status) => {
@@ -100,6 +100,11 @@ const VoiceAnalyzer = () => {
         // 503 = no engine configured; anything else (asleep / offline) shouldn't block trying
         setEngine({ state: err?.status === 503 ? 'unavailable' : 'unknown', name: null });
       });
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    checkEngine();
 
     return () => {
       mountedRef.current = false;
@@ -115,7 +120,7 @@ const VoiceAnalyzer = () => {
       if (streamRef.current) streamRef.current.getTracks().forEach((track) => track.stop());
       if (tickRef.current) clearInterval(tickRef.current);
     };
-  }, []);
+  }, [checkEngine]);
 
   const analyzeFile = async (file) => {
     if (file.size > MAX_AUDIO_BYTES) {
@@ -255,10 +260,15 @@ const VoiceAnalyzer = () => {
 
         {engine.state === 'checking' && <p className="voice-note">Checking voice analysis…</p>}
         {unavailable && (
-          <ErrorAlert
-            type="info"
-            error="Voice analysis isn't available right now. You can still type how you feel in Single Message mode."
-          />
+          <div className="voice-unavailable">
+            <ErrorAlert
+              type="info"
+              error="Voice analysis isn't available right now. You can still type how you feel in Single Message mode."
+            />
+            <button type="button" className="retry-btn" onClick={checkEngine}>
+              Check again
+            </button>
+          </div>
         )}
 
         <div className="voice-actions">

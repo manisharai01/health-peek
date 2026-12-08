@@ -1,9 +1,11 @@
 from fastapi import APIRouter, HTTPException, Depends, Request, status
-from ..models.schemas import UserCreate, UserLogin, UserResponse, UserUpdate
-from ..services.user_service import user_service
+from ..models.schemas import AccountDeleteRequest, UserCreate, UserLogin, UserResponse, UserUpdate
+from ..services.user_service import normalize_email, user_service
 from ..core.config import settings
-from ..core.rate_limit import login_limiter, register_limiter, client_ip
-from ..core.security import create_access_token, get_current_user
+from ..core.rate_limit import (
+    GLOBAL, client_ip, login_failure_limiter, login_ip_limiter, login_limiter, register_global_limiter, register_limiter,
+)
+from ..core.security import create_access_token, forget_account, get_current_user
 from ..utils.serialization import as_utc
 import logging
 
@@ -40,10 +42,13 @@ def _user_response(user: dict) -> UserResponse:
     )
 
 
-@router.post("/register")
+@router.post("/register", max_body_size=settings.MAX_PROFILE_REQUEST_BYTES)
 async def register(user_data: UserCreate, request: Request):
     """Register a new user"""
     register_limiter.check(client_ip(request))
+    register_global_limiter.check(GLOBAL)
+    if user_data.profile_image:
+        _check_profile_image(user_data.profile_image)
     try:
         user = await user_service.create_user(user_data)
         return _token_response(user)
@@ -67,7 +72,12 @@ async def register(user_data: UserCreate, request: Request):
 @router.post("/login")
 async def login(credentials: UserLogin, request: Request):
     """Authenticate user and return access token"""
-    login_limiter.check(f"{client_ip(request)}:{credentials.email.lower()}")
+    ip = client_ip(request)
+    email = normalize_email(credentials.email)
+    login_limiter.check(f"{ip}:{email}")
+    login_ip_limiter.check(ip)
+    # Guessing one account's password from many addresses still runs into this per-account limit
+    login_failure_limiter.ensure_allowed(email)
     try:
         user = await user_service.authenticate_user(credentials.email, credentials.password)
     except Exception as e:
@@ -77,6 +87,7 @@ async def login(credentials: UserLogin, request: Request):
             detail="We're experiencing technical difficulties. Please try again in a moment."
         )
     if not user:
+        login_failure_limiter.record(email)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password. Please check your credentials and try again."
@@ -100,6 +111,33 @@ async def logout():
     return {"message": "Successfully logged out"}
 
 
+@router.delete("/account")
+async def delete_account(body: AccountDeleteRequest, current_user: dict = Depends(get_current_user)):
+    """
+    Permanently delete the signed-in account and all of its data. The password is asked again so a
+    borrowed, unlocked device can't erase someone's account.
+    """
+    user_id = current_user["user_id"]
+    user = await user_service.get_user_by_id(user_id)
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Your session has expired. Please sign in again.")
+    email = normalize_email(user["email"])
+    login_failure_limiter.ensure_allowed(email)
+    if not await user_service.check_password(user_id, body.password):
+        login_failure_limiter.record(email)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="That password isn't right.")
+    try:
+        await user_service.delete_account(user_id)
+    except Exception as e:
+        logger.error(f"Account deletion failed for {user_id}: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="We couldn't delete your account right now. Please try again in a moment.",
+        )
+    forget_account(user_id)
+    return {"success": True, "message": "Your account and all of its data have been deleted."}
+
+
 @router.get("/validate-token")
 async def validate_token(current_user: dict = Depends(get_current_user)):
     """Validate current token"""
@@ -111,12 +149,12 @@ def _check_profile_image(image: str) -> None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Profile image must be an image")
     if len(image) > settings.MAX_PROFILE_IMAGE_CHARS:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail="That image is too large. Please choose a smaller picture (under 1 MB)."
         )
 
 
-@router.put("/profile", response_model=UserResponse)
+@router.put("/profile", response_model=UserResponse, max_body_size=settings.MAX_PROFILE_REQUEST_BYTES)
 async def update_profile(user_update: UserUpdate, current_user: dict = Depends(get_current_user)):
     """Update user profile information"""
     data = user_update.model_dump(exclude_unset=True)
@@ -130,7 +168,7 @@ async def update_profile(user_update: UserUpdate, current_user: dict = Depends(g
     return _user_response(user)
 
 
-@router.post("/profile-image")
+@router.post("/profile-image", max_body_size=settings.MAX_PROFILE_REQUEST_BYTES)
 async def update_profile_image(profile_data: dict, current_user: dict = Depends(get_current_user)):
     """Update user profile image"""
     profile_image = profile_data.get("profile_image")

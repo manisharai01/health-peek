@@ -29,6 +29,18 @@ export const copyToClipboard = async (text) => {
   }
 };
 
+/**
+ * Link that opens an article in this web app: `article` for published posts, `guide` for the built-in
+ * guides. App reads it on sign-in (see readSharedLink), so a shared link lands on the article itself.
+ */
+export const articleLink = (param, id) => {
+  const url = new URL(window.location.href);
+  url.search = '';
+  url.hash = '';
+  url.searchParams.set(param, String(id));
+  return url.toString();
+};
+
 /** Keep single line breaks as typed (matches how the mobile app shows articles). */
 export const preserveLineBreaks = (text) =>
   String(text || '')
@@ -73,7 +85,7 @@ const BlogArticleView = ({ blog, onClose, onLike, isLiked, isLiking = false }) =
   };
 
   const handleShare = async () => {
-    const url = window.location.href;
+    const url = blog.id ? articleLink('article', blog.id) : window.location.href;
     if (navigator.share) {
       try {
         await navigator.share({ title: blog.title, text: blog.description, url });

@@ -299,6 +299,10 @@
   line-height: 1.5;
 }
 
+.blog-empty-state .retry-btn {
+  margin-top: 16px;
+}
+
 /* ─── Skeleton Loading ──────────────────────────────────────── */
 
 .skeleton-card {

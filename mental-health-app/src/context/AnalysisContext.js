@@ -8,11 +8,13 @@ export function AnalysisProvider({ children }) {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  const loadAnalysisHistory = useCallback(async (limit = 50) => {
+  const loadAnalysisHistory = useCallback(async (limit) => {
+    // Also wired straight to buttons ("Try again"), which pass their press event here
+    const count = Number.isInteger(limit) && limit > 0 ? limit : 50;
     setIsLoading(true);
     setError(null);
     try {
-      const data = await analysisService.getAnalysisHistory(limit);
+      const data = await analysisService.getAnalysisHistory(count);
       const history = Array.isArray(data) ? data : data?.analyses || [];
       setAnalysisHistory(history);
       return history;

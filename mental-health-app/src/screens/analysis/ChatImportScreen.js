@@ -39,6 +39,7 @@ const PARTICIPANTS_COLLAPSED = 8;
 const ZIP_MESSAGE =
   'This is a .zip file (a chat exported with media). In WhatsApp choose "Export chat" → "Without media" to get a .txt file, then share or pick that file.';
 const TOO_BIG_MESSAGE = `This file is larger than ${formatBytes(CONFIG.CHAT_MAX_FILE_BYTES)}. Export a shorter chat (or one without media) and try again.`;
+const SHARED_PATH_MESSAGE = "This file can't be opened from the app that shared it. Save it to your phone, then tap Choose chat file.";
 const READ_FAILED_MESSAGE =
   "Couldn't read that file. Pick the .txt file from WhatsApp's \"Export chat\" (Without media), or a Telegram / Discord export.";
 const NOT_A_CHAT_MESSAGE =
@@ -308,6 +309,12 @@ export default function ChatImportScreen({ navigation, route }) {
       return;
     }
     if (shared.uri) {
+      // Only content:// shares (WhatsApp, Files, Drive). A file:// path sent by another app could
+      // point at Health Peek's own private files.
+      if (!/^content:\/\//i.test(shared.uri)) {
+        setError(SHARED_PATH_MESSAGE);
+        return;
+      }
       loadFromUri(shared.uri, fileNameFromUri(shared.uri) || 'Shared chat', null, 'shared');
     } else if (shared.text) {
       const seq = beginLoad();

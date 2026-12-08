@@ -34,6 +34,35 @@ const NAV_ITEMS = [
   { id: 'export', label: 'Export & Reports', short: 'Export', icon: 'exportreport.png' },
 ];
 
+const SHARED_LINK_PARAMS = ['article', 'guide'];
+
+/** A shared article link (see articleLink): ?article=<id> for a published post, ?guide=<id> for a built-in guide. */
+const readSharedLink = () => {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return { article: params.get('article') || null, guide: params.get('guide') || null };
+  } catch {
+    return { article: null, guide: null };
+  }
+};
+
+/** Take the shared-link parameters out of the address bar once they have been used. */
+const clearSharedLink = () => {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (!SHARED_LINK_PARAMS.some((p) => params.has(p))) return;
+    SHARED_LINK_PARAMS.forEach((p) => params.delete(p));
+    const query = params.toString();
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`
+    );
+  } catch {
+    /* an address bar we can't rewrite is harmless */
+  }
+};
+
 const TREND_LABELS = {
   improving: { icon: '📈', text: 'Improving' },
   declining: { icon: '📉', text: 'Declining' },
@@ -93,9 +122,15 @@ const TimeRangeSelect = ({ value, onChange, id, disabled = false }) => (
 );
 
 function AppContent() {
-  const { logout, user, updateUser } = useAuth();
+  const { logout, deleteAccount, user, updateUser } = useAuth();
   const { isDark, toggleTheme } = useTheme();
-  const [activeSection, setActiveSection] = useState('analyze');
+  // Opened from a shared article link: start on that article (kept through sign-in, used once)
+  const [sharedLink] = useState(readSharedLink);
+  const [sharedArticleId, setSharedArticleId] = useState(sharedLink.article);
+  const [activeSection, setActiveSection] = useState(() => {
+    if (sharedLink.article) return 'blogs';
+    return sharedLink.guide ? 'suggestions' : 'analyze';
+  });
   const [timeRange, setTimeRange] = useState('30d');
 
   const [dashboardData, setDashboardData] = useState(null);
@@ -109,7 +144,7 @@ function AppContent() {
   const [suggestions, setSuggestions] = useState([]);
   const [suggestionsLoading, setSuggestionsLoading] = useState(false);
   const [suggestionsError, setSuggestionsError] = useState(null);
-  const [viewingBlog, setViewingBlog] = useState(null);
+  const [viewingBlog, setViewingBlog] = useState(sharedLink.guide);
 
   const [exportingKey, setExportingKey] = useState(null);
   const [exportStatus, setExportStatus] = useState(null);
@@ -118,6 +153,10 @@ function AppContent() {
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [toast, setToast] = useState(null);
   const [showSignOutConfirm, setShowSignOutConfirm] = useState(false);
+  const [showDeleteAccount, setShowDeleteAccount] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteError, setDeleteError] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   const dashboardSeq = useRef(0);
   const trendsSeq = useRef(0);
@@ -130,6 +169,8 @@ function AppContent() {
     },
     [moodData]
   );
+
+  useEffect(clearSharedLink, []);
 
   // Success messages fade on their own; errors stay until dismissed
   useEffect(() => {
@@ -195,6 +236,7 @@ function AppContent() {
   const goTo = (section) => {
     setActiveSection(section);
     setViewingBlog(null);
+    setSharedArticleId(null);
     setExportStatus(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -253,6 +295,33 @@ function AppContent() {
   const confirmSignOut = () => {
     setShowSignOutConfirm(false);
     logout();
+  };
+
+  const openDeleteAccount = () => {
+    setDeletePassword('');
+    setDeleteError('');
+    setShowDeleteAccount(true);
+  };
+
+  const closeDeleteAccount = () => {
+    if (!deletingAccount) setShowDeleteAccount(false);
+  };
+
+  const confirmDeleteAccount = async (event) => {
+    event.preventDefault();
+    if (!deletePassword) {
+      setDeleteError('Enter your password to confirm.');
+      return;
+    }
+    setDeletingAccount(true);
+    setDeleteError('');
+    try {
+      // On success the session ends and the sign-in screen replaces this one
+      await deleteAccount(deletePassword);
+    } catch (err) {
+      setDeleteError(err?.message || "Your account couldn't be deleted. Please try again.");
+      setDeletingAccount(false);
+    }
   };
 
   const displayName = user?.full_name || user?.name || user?.email || '';
@@ -673,6 +742,19 @@ function AppContent() {
           not a medical diagnosis. Generating a PDF can take up to a minute while the free server wakes up.
         </p>
       </div>
+
+      <div className="account-danger-zone">
+        <div>
+          <h3>Delete account</h3>
+          <p>
+            Permanently deletes your account with every analysis, imported chat and article like. This can't be
+            undone, so download anything you want to keep first.
+          </p>
+        </div>
+        <button type="button" className="danger-btn" onClick={openDeleteAccount}>
+          Delete account
+        </button>
+      </div>
     </div>
   );
 
@@ -687,7 +769,7 @@ function AppContent() {
       case 'suggestions':
         return renderSuggestions();
       case 'blogs':
-        return <BlogPage />;
+        return <BlogPage initialArticleId={sharedArticleId} />;
       case 'companion':
         return <CompanionChat />;
       case 'export':
@@ -732,6 +814,54 @@ function AppContent() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {showDeleteAccount && (
+        <div className="popup-overlay" onClick={closeDeleteAccount}>
+          <form
+            className="popup-modal delete-account-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-account-title"
+            aria-describedby="delete-account-desc"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => { if (e.key === 'Escape') closeDeleteAccount(); }}
+            onSubmit={confirmDeleteAccount}
+            noValidate
+          >
+            <div className="popup-header">
+              <h3 id="delete-account-title">Delete your account?</h3>
+            </div>
+            <div className="popup-content">
+              <p id="delete-account-desc">
+                Your account, every analysis, your imported chats and your article likes will be deleted for good.
+              </p>
+              <label htmlFor="delete-account-password">Enter your password to confirm</label>
+              <input
+                id="delete-account-password"
+                type="password"
+                autoComplete="current-password"
+                maxLength={128}
+                value={deletePassword}
+                onChange={(e) => {
+                  setDeletePassword(e.target.value);
+                  setDeleteError('');
+                }}
+                disabled={deletingAccount}
+                autoFocus
+              />
+              {deleteError && <p className="delete-account-error" role="alert">{deleteError}</p>}
+            </div>
+            <div className="popup-actions">
+              <button type="submit" className="popup-btn confirm-btn danger" disabled={deletingAccount}>
+                {deletingAccount ? 'Deleting…' : 'Delete my account'}
+              </button>
+              <button type="button" className="popup-btn cancel-btn" onClick={closeDeleteAccount} disabled={deletingAccount}>
+                Cancel
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

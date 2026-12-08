@@ -5,7 +5,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from app.core.config import settings
-from app.core.rate_limit import voice_limiter
+from app.core.rate_limit import voice_daily_limiter, voice_limiter
 from app.core.security import get_current_user
 from app.services.analysis_service import analysis_service
 from app.services.sentiment_service import sentiment_service
@@ -36,7 +36,7 @@ def _ensure_available():
         )
 
 
-@router.post("/transcribe")
+@router.post("/transcribe", max_body_size=settings.MAX_AUDIO_REQUEST_BYTES)
 async def transcribe_audio(
     file: UploadFile = File(...),
     language: Optional[str] = Form(None),
@@ -45,6 +45,7 @@ async def transcribe_audio(
     """Transcribe an audio file to text"""
     _ensure_available()
     voice_limiter.check(current_user["user_id"])
+    voice_daily_limiter.check(current_user["user_id"])
     audio = await _read_audio(file)
     try:
         result = await voice_service.transcribe(audio, file.filename, file.content_type, language)
@@ -53,7 +54,7 @@ async def transcribe_audio(
     return {"success": True, "data": result}
 
 
-@router.post("/analyze")
+@router.post("/analyze", max_body_size=settings.MAX_AUDIO_REQUEST_BYTES)
 async def analyze_voice(
     file: UploadFile = File(...),
     language: Optional[str] = Form(None),
@@ -62,6 +63,7 @@ async def analyze_voice(
     """Transcribe audio and analyze emotions/sentiment (saved to history as a voice note)"""
     _ensure_available()
     voice_limiter.check(current_user["user_id"])
+    voice_daily_limiter.check(current_user["user_id"])
     audio = await _read_audio(file)
     try:
         result = await voice_service.transcribe_and_analyze(

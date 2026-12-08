@@ -1,6 +1,6 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
-import BlogArticleView, { preserveLineBreaks } from '../analysis/BlogArticleView';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import BlogArticleView, { articleLink, preserveLineBreaks } from '../analysis/BlogArticleView';
 
 // react-markdown ships as ESM only; a plain stand-in keeps this test about our own markup
 jest.mock('react-markdown', () => ({ children }) => <div data-testid="markdown">{children}</div>);
@@ -38,6 +38,35 @@ describe('BlogArticleView', () => {
   it('shows an empty-state line when there is no content or sections', () => {
     render(<BlogArticleView blog={baseBlog} onClose={() => {}} onLike={() => {}} />);
     expect(screen.getByText(/doesn't have any more content yet/i)).toBeInTheDocument();
+  });
+
+  it('shares a link that opens this article, not just the app', async () => {
+    const share = jest.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'share', { value: share, configurable: true });
+    try {
+      render(<BlogArticleView blog={baseBlog} onClose={() => {}} onLike={() => {}} />);
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Share article' }));
+      });
+      expect(share).toHaveBeenCalledWith(expect.objectContaining({ title: 'Sleep and mood', url: articleLink('article', 'b1') }));
+    } finally {
+      delete navigator.share;
+    }
+  });
+});
+
+describe('articleLink', () => {
+  it('points at this page with only the article parameter', () => {
+    window.history.replaceState(null, '', '/health-peek/?article=old&x=1#top');
+    try {
+      const url = new URL(articleLink('article', 'a b/1'));
+      expect(url.pathname).toBe('/health-peek/');
+      expect(url.hash).toBe('');
+      expect([...url.searchParams.entries()]).toEqual([['article', 'a b/1']]);
+      expect(new URL(articleLink('guide', 7)).searchParams.get('guide')).toBe('7');
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
   });
 });
 

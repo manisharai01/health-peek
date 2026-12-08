@@ -35,6 +35,8 @@ from .text_analysis import text_engine
 
 logger = logging.getLogger(__name__)
 
+EMOJI_CACHE_MAX_CHARS = 500
+
 POSITIVE_EMOJIS = {
     "😊": 0.8, "😄": 0.9, "😃": 0.8, "😀": 0.7, "🙂": 0.6, "😉": 0.7, "😂": 0.8, "🤣": 0.8,
     "😍": 0.9, "🥰": 0.9, "😘": 0.8, "😗": 0.7, "☺️": 0.8, "🤗": 0.8, "🙏": 0.6, "🫶": 0.9,
@@ -99,10 +101,21 @@ class SentimentAnalysisService:
 
     # ── Emoji sentiment ───────────────────────────────────────────────────────
 
-    @lru_cache(maxsize=2048)
     def analyze_emoji_sentiment(self, text: str) -> Tuple[str, float]:
         """Sentiment carried by emojis alone (language-agnostic)."""
-        emojis = emoji.emoji_list(text or "")
+        text = text or ""
+        # Only short texts are cached: whole chat messages could otherwise pin megabytes in memory
+        if len(text) <= EMOJI_CACHE_MAX_CHARS:
+            return self._cached_emoji_sentiment(text)
+        return self._emoji_sentiment(text)
+
+    @lru_cache(maxsize=2048)
+    def _cached_emoji_sentiment(self, text: str) -> Tuple[str, float]:
+        return self._emoji_sentiment(text)
+
+    @staticmethod
+    def _emoji_sentiment(text: str) -> Tuple[str, float]:
+        emojis = emoji.emoji_list(text)
         if not emojis:
             return "neutral", 0.0
 

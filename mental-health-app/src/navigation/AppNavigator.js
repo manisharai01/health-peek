@@ -1,5 +1,5 @@
 import React from 'react';
-import { Text, View, StyleSheet, Platform, Image } from 'react-native';
+import { Text, View, StyleSheet, Platform, Image, useWindowDimensions } from 'react-native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import LinearGradient from 'react-native-linear-gradient';
@@ -165,6 +165,9 @@ const tabIconFor = (routeName) => function TabBarIcon({ focused }) {
 // -- Main Tab Navigator --
 export default function AppNavigator() {
   const { colors } = useTheme();
+  // Five tabs on a 320 dp phone leave 64 dp each: "Companion" only fits at 10 sp
+  const { width } = useWindowDimensions();
+  const labelSize = width < 360 ? 10 : 11;
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
@@ -183,7 +186,7 @@ export default function AppNavigator() {
         },
         tabBarLabelStyle: {
           ...FONTS.semiBold,
-          fontSize: 11,
+          fontSize: labelSize,
           marginTop: 2,
         },
         tabBarIcon: tabIconFor(route.name),

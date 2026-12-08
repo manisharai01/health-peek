@@ -4,7 +4,7 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from app.core.rate_limit import companion_limiter
+from app.core.rate_limit import companion_daily_limiter, companion_limiter
 from app.core.security import get_current_user
 from app.services.companion_service import companion_service
 
@@ -39,6 +39,7 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
         raise HTTPException(status_code=400, detail=f"Message is too long (max {MAX_MESSAGE_CHARS} characters)")
     user_id = str(current_user["user_id"])
     companion_limiter.check(user_id)
+    companion_daily_limiter.check(user_id)
     history = [{"role": t.role, "content": t.content} for t in request.conversation_history[-50:]]
     result = await companion_service.chat(user_id=user_id, message=message, conversation_history=history)
     return ChatResponse(**result)

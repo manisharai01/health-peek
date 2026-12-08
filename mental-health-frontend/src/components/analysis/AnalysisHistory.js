@@ -120,7 +120,7 @@ const AnalysisHistory = ({ maxItems = 4, showTitle = true }) => {
 
       {showDayDelete && (
         <div className="history-day-delete">
-          <label htmlFor="history-delete-day">Delete every single-message analysis from</label>
+          <label htmlFor="history-delete-day">Delete every message and voice analysis from</label>
           <input
             id="history-delete-day"
             type="date"

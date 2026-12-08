@@ -48,6 +48,13 @@ const authService = {
     return api.post('/auth/profile-image', { profile_image: base64Image }, { timeout: CONFIG.UPLOAD_TIMEOUT });
   },
 
+  /** Permanently delete the account and everything stored for it; the password confirms it's the owner. */
+  async deleteAccount(password) {
+    const data = await api.request('/auth/account', { method: 'DELETE', body: JSON.stringify({ password }) });
+    await this.clearAuth();
+    return data;
+  },
+
   // Local storage helpers
   async setAuth(token, user) {
     await AsyncStorage.setItem(CONFIG.TOKEN_KEY, token);

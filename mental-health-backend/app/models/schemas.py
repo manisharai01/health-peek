@@ -1,5 +1,5 @@
 from pydantic import BaseModel, EmailStr, Field
-from typing import Optional, List
+from typing import Annotated, Optional, List
 from datetime import datetime
 from bson import ObjectId
 
@@ -38,6 +38,9 @@ class UserResponse(BaseModel):
     is_active: bool = True
     is_admin: bool = False
 
+class AccountDeleteRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=128)
+
 class UserUpdate(BaseModel):
     full_name: Optional[str] = Field(None, max_length=100)
     profile_image: Optional[str] = None
@@ -49,11 +52,11 @@ class Token(BaseModel):
 # Message Analysis Models
 class MessageRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=5000)
-    language: Optional[str] = None  # ISO language code: 'hi', 'es', 'hinglish', etc.
+    language: Optional[str] = Field(None, max_length=40)  # ISO language code: 'hi', 'es', 'hinglish', etc.
 
 class BulkMessageRequest(BaseModel):
-    messages: List[str] = Field(..., min_items=1, max_items=100)
-    language: Optional[str] = None  # ISO language code; applied to all messages
+    messages: List[Annotated[str, Field(max_length=5000)]] = Field(..., min_length=1, max_length=100)
+    language: Optional[str] = Field(None, max_length=40)  # ISO language code; applied to all messages
 
 class AnalysisResponse(BaseModel):
     message: str
@@ -119,20 +122,20 @@ class SuggestionsResponse(BaseModel):
 # Chat Import Models
 class ChatImportRequest(BaseModel):
     content: str = Field(..., min_length=10)
-    format_type: Optional[str] = None        # 'whatsapp', 'telegram', 'discord', 'generic'
+    format_type: Optional[str] = Field(None, max_length=40)        # 'whatsapp', 'telegram', 'discord', 'generic'
     current_user_name: Optional[str] = Field(None, max_length=100)  # To identify "you" vs "other"
-    language: Optional[str] = None           # Force language: 'hi', 'hinglish', 'es', …
+    language: Optional[str] = Field(None, max_length=40)           # Force language: 'hi', 'hinglish', 'es', …
     tz_offset: Optional[int] = Field(None, ge=-900, le=900)  # JS getTimezoneOffset() of the chat's phone
 
 class ChatImportStartRequest(BaseModel):
-    format_type: Optional[str] = None
+    format_type: Optional[str] = Field(None, max_length=40)
     current_user_name: Optional[str] = Field(None, max_length=100)
-    language: Optional[str] = None
+    language: Optional[str] = Field(None, max_length=40)
     tz_offset: Optional[int] = Field(None, ge=-900, le=900)
 
 class ChatPreviewRequest(BaseModel):
     content: str = Field(..., min_length=1)  # the first part of the export is enough
-    format_type: Optional[str] = None
+    format_type: Optional[str] = Field(None, max_length=40)
 
 class ChatImportChunkRequest(BaseModel):
     index: int = Field(..., ge=0)            # parts must be uploaded in order, starting at 0

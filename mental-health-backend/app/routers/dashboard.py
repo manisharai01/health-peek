@@ -5,6 +5,7 @@ from ..services.analysis_service import analysis_service
 from ..services.recommendation_service import recommendation_engine
 from ..services.report_service import report_generator
 from ..services.user_service import user_service
+from ..core.rate_limit import dashboard_limiter, report_limiter
 from ..core.security import get_current_user
 from ..utils.serialization import json_safe, utcnow
 import logging
@@ -17,7 +18,14 @@ TIME_RANGE = "^(7d|30d|90d|all)$"
 REPORT_LIMIT = 5000      # newest analyses included in a PDF report
 
 
-@router.get("/stats", response_model=DashboardResponse)
+def _per_user(limiter):
+    """Rate-limit a route per signed-in user (each call reads up to thousands of analyses)."""
+    async def check(current_user: dict = Depends(get_current_user)):
+        limiter.check(current_user["user_id"])
+    return [Depends(check)]
+
+
+@router.get("/stats", response_model=DashboardResponse, dependencies=_per_user(dashboard_limiter))
 async def get_dashboard_stats(
     time_range: str = Query("30d", pattern=TIME_RANGE),
     tz_offset: int = Query(0, ge=-900, le=900),
@@ -32,7 +40,7 @@ async def get_dashboard_stats(
         raise HTTPException(status_code=500, detail="Failed to get dashboard statistics")
 
 
-@router.get("/mood-trends", response_model=MoodTrendsResponse)
+@router.get("/mood-trends", response_model=MoodTrendsResponse, dependencies=_per_user(dashboard_limiter))
 async def get_mood_trends(
     time_range: str = Query("30d", pattern=TIME_RANGE),
     tz_offset: int = Query(0, ge=-900, le=900),
@@ -47,7 +55,7 @@ async def get_mood_trends(
         raise HTTPException(status_code=500, detail="Failed to get mood trends")
 
 
-@router.get("/suggestions", response_model=SuggestionsResponse)
+@router.get("/suggestions", response_model=SuggestionsResponse, dependencies=_per_user(dashboard_limiter))
 async def get_suggestions(current_user: dict = Depends(get_current_user)):
     """Personalized, evidence-based suggestions from your recent analyses and imported chat messages"""
     try:
@@ -81,7 +89,7 @@ def _top_emotion(emotions) -> str:
     return emotion
 
 
-@router.get("/export")
+@router.get("/export", dependencies=_per_user(dashboard_limiter))
 async def export_data(
     time_range: str = Query("30d", pattern=TIME_RANGE),
     format: str = Query("json", pattern="^(json|csv)$"),
@@ -149,7 +157,7 @@ def _pdf_response(buffer, prefix: str) -> StreamingResponse:
     )
 
 
-@router.get("/reports/personal")
+@router.get("/reports/personal", dependencies=_per_user(report_limiter))
 async def generate_personal_report(
     time_range: str = Query("30d", pattern=TIME_RANGE),
     tz_offset: int = Query(0, ge=-900, le=900),
@@ -170,7 +178,7 @@ async def generate_personal_report(
         raise HTTPException(status_code=500, detail="Failed to generate the personal report. Please try again.")
 
 
-@router.get("/reports/clinical")
+@router.get("/reports/clinical", dependencies=_per_user(report_limiter))
 async def generate_clinical_summary(
     time_range: str = Query("30d", pattern=TIME_RANGE),
     tz_offset: int = Query(0, ge=-900, le=900),
@@ -191,7 +199,7 @@ async def generate_clinical_summary(
         raise HTTPException(status_code=500, detail="Failed to generate the clinical summary. Please try again.")
 
 
-@router.get("/reports/charts")
+@router.get("/reports/charts", dependencies=_per_user(report_limiter))
 async def generate_data_charts(
     time_range: str = Query("30d", pattern=TIME_RANGE),
     tz_offset: int = Query(0, ge=-900, le=900),

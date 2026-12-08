@@ -14,7 +14,7 @@ from ..services.chat_parser import chat_parser
 from ..services.chat_analyzer import chat_analyzer, ConversationAccumulator, match_participant
 from ..services.language_service import language_service
 from ..services.user_service import user_service
-from ..core.rate_limit import analysis_limiter, import_limiter
+from ..core.rate_limit import analysis_limiter, chat_part_limiter, chat_preview_limiter, import_limiter
 from ..core.security import get_current_user
 from ..core.database import get_database
 from ..core.config import settings
@@ -211,10 +211,11 @@ def _history_doc(msg: dict, user_id: str, chat_analysis_id: str, tz_offset: Opti
     ts = msg["timestamp"]
     if tz_offset is not None:
         ts = ts + timedelta(minutes=tz_offset)  # the export's wall-clock time → UTC
+    text = text[:2000]  # what is stored (and shown) for the message
     emoji_sentiment, emoji_confidence = sentiment_service.analyze_emoji_sentiment(text)
     return {
         "user_id": user_id,
-        "message": text[:2000],
+        "message": text,
         "sentiment": result["sentiment"],
         "confidence": result["confidence"],
         "emotions": result["emotions"],
@@ -288,12 +289,13 @@ def json_unescape(value: str) -> str:
         return value
 
 
-@router.post("/import-chat/preview")
+@router.post("/import-chat/preview", max_body_size=settings.MAX_CHAT_PART_REQUEST_BYTES)
 async def preview_chat_import(request: ChatPreviewRequest, current_user: dict = Depends(get_current_user)):
     """
     Parse the start of an export and list its participants so the user can say which one they are.
     Nothing is stored.
     """
+    chat_preview_limiter.check(current_user["user_id"])
     content = request.content[:settings.MAX_CHAT_CHUNK_CHARS]
     preview = await asyncio.to_thread(_preview, content, request.format_type)
     if not preview["participants"]:
@@ -310,13 +312,13 @@ async def preview_chat_import(request: ChatPreviewRequest, current_user: dict = 
 
 # ── Single-request chat import (small chats; kept for older clients) ─────────
 
-@router.post("/import-chat", response_model=ChatAnalysisResponse)
+@router.post("/import-chat", response_model=ChatAnalysisResponse, max_body_size=settings.MAX_CHAT_IMPORT_REQUEST_BYTES)
 async def import_and_analyze_chat(request: ChatImportRequest, current_user: dict = Depends(get_current_user)):
     """Import and analyze a whole chat in one request (use the chunked endpoints for big chats)"""
     import_limiter.check(current_user["user_id"])
     if len(request.content) > settings.MAX_CHAT_IMPORT_CHARS:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=(
                 f"Chat is too long to import in one go ({len(request.content):,} characters). "
                 f"Please update the app, or keep it under {settings.MAX_CHAT_IMPORT_CHARS:,} characters."
@@ -386,6 +388,26 @@ _import_jobs: Dict[str, asyncio.Task] = {}
 
 class ChatImportError(Exception):
     """An import problem whose message can be shown to the user as-is."""
+
+
+async def purge_stale_imports() -> None:
+    """
+    Delete chat uploads nobody finished (failed, or no new part for a day) with their staged
+    messages. Runs at startup: someone who never comes back would otherwise leave them forever.
+    """
+    db = get_database()
+    cutoff = utcnow() - timedelta(days=1)
+    try:
+        stale = await db.chat_imports.find(
+            {"status": {"$in": ["uploading", "failed"]}, "updated_at": {"$lt": cutoff}}, {"_id": 1}
+        ).to_list(length=1000)
+        for old in stale:
+            await db.chat_import_messages.delete_many({"import_id": str(old["_id"])})
+            await db.chat_imports.delete_one({"_id": old["_id"]})
+        if stale:
+            logger.info(f"Removed {len(stale)} abandoned chat uploads")
+    except Exception as e:
+        logger.warning(f"Could not clean up abandoned chat uploads: {e}")
 
 
 async def _get_import_session(db, import_id: str, user_id: str) -> dict:
@@ -517,11 +539,16 @@ async def start_chat_import(request: ChatImportStartRequest, current_user: dict 
     user_id = current_user["user_id"]
     now = utcnow()
 
-    # Clean up this user's abandoned uploads (closed tab, failed analysis) older than a day
+    # Clean up this user's abandoned uploads (a closed tab, a stopped import, a failed analysis):
+    # failed ones after a day, and only the newest unfinished uploads are kept, so parts staged
+    # by uploads that were never finished can't pile up in the database
     stale = await db.chat_imports.find({
-        "user_id": user_id, "status": {"$in": ["uploading", "failed"]}, "updated_at": {"$lt": now - timedelta(days=1)}
+        "user_id": user_id, "status": "failed", "updated_at": {"$lt": now - timedelta(days=1)}
     }, {"_id": 1}).to_list(length=None)
-    for old in stale:
+    uploading = await db.chat_imports.find(
+        {"user_id": user_id, "status": "uploading"}, {"_id": 1}
+    ).sort("updated_at", -1).to_list(length=None)
+    for old in stale + uploading[settings.MAX_ACTIVE_CHAT_UPLOADS - 1:]:
         await db.chat_import_messages.delete_many({"import_id": str(old["_id"])})
         await db.chat_imports.delete_one({"_id": old["_id"]})
 
@@ -543,13 +570,19 @@ async def start_chat_import(request: ChatImportStartRequest, current_user: dict 
     return {"import_id": str(result.inserted_id), "max_chunk_chars": settings.MAX_CHAT_CHUNK_CHARS}
 
 
-@router.post("/import-chat/{import_id}/chunk")
+@router.post("/import-chat/{import_id}/chunk", max_body_size=settings.MAX_CHAT_PART_REQUEST_BYTES)
 async def upload_chat_chunk(import_id: str, request: ChatImportChunkRequest, current_user: dict = Depends(get_current_user)):
     """Parse one part of a chat and stage its messages (re-sending a part is safe)"""
+    chat_part_limiter.check(current_user["user_id"])
     if len(request.content) > settings.MAX_CHAT_CHUNK_CHARS:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=f"Each part must be under {settings.MAX_CHAT_CHUNK_CHARS:,} characters"
+        )
+    if request.index >= settings.MAX_CHAT_PARTS:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="This chat is too long to import. Please export a shorter date range."
         )
 
     db = get_database()
@@ -560,6 +593,11 @@ async def upload_chat_chunk(import_id: str, request: ChatImportChunkRequest, cur
         return {"index": request.index, "status": "already_received"}
     if request.index > 0 and 0 not in session["chunks_received"]:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Upload part 0 first")
+    if session.get("total_chars", 0) + len(request.content) > settings.MAX_CHAT_TOTAL_CHARS:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="This chat is too long to import. Please export a shorter date range."
+        )
 
     # Part 0 decides the chat format and how dates are written (DD/MM vs MM/DD) for the other parts
     format_type = session.get("detected_format") or session.get("format_type")
@@ -589,7 +627,7 @@ async def upload_chat_chunk(import_id: str, request: ChatImportChunkRequest, cur
         })
     await db.chat_imports.update_one({"_id": session["_id"]}, {
         "$addToSet": {"chunks_received": request.index},
-        "$inc": {"total_messages": len(messages)},
+        "$inc": {"total_messages": len(messages), "total_chars": len(request.content)},
         "$set": updates
     })
     logger.info(f"Chat import {import_id}: part {request.index} parsed {len(messages):,} messages ({parsed['format']})")

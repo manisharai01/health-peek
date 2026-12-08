@@ -19,8 +19,10 @@ const showFallbackImage = (e) => {
   img.src = FALLBACK_IMAGE;
 };
 
-const BlogPage = () => {
+const BlogPage = ({ initialArticleId = null }) => {
   const { user } = useAuth();
+  // Article from a shared link: opened as soon as the list has loaded
+  const pendingArticleId = useRef(initialArticleId);
   const [adminBlogs, setAdminBlogs] = useState([]);
   const [rssArticles, setRssArticles] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -68,6 +70,14 @@ const BlogPage = () => {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    const id = pendingArticleId.current;
+    if (!id || loading || loadFailed) return; // after a failed load, "Try again" still opens it
+    pendingArticleId.current = null;
+    if (adminBlogs.some((b) => b.id === id)) setViewingBlogId(id);
+    else showToast("We couldn't find that article. It may have been removed.", 'error');
+  }, [loading, loadFailed, adminBlogs, showToast]);
 
   const handleBlogSaved = () => {
     const wasEditing = !!editingBlog;
@@ -196,7 +206,7 @@ const BlogPage = () => {
                 : 'Articles will appear here once published. Check back soon!'}
           </p>
           {loadFailed && (
-            <button type="button" className="admin-publish-btn" onClick={loadData}>
+            <button type="button" className="retry-btn" onClick={loadData}>
               Try again
             </button>
           )}

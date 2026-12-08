@@ -3,17 +3,17 @@
   "name": "Health Peek - AI-powered Mental Health Monitoring",
   "icons": [
     {
-      "src": "assets/logo.png",
-      "sizes": "64x64 32x32 24x24 16x16",
+      "src": "assets/favicon-64.png",
+      "sizes": "64x64",
       "type": "image/png"
     },
     {
-      "src": "assets/logo.png",
+      "src": "assets/logo-192.png",
       "type": "image/png",
       "sizes": "192x192"
     },
     {
-      "src": "assets/logo.png",
+      "src": "assets/logo-512.png",
       "type": "image/png",
       "sizes": "512x512"
     }

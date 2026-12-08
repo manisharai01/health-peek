@@ -1,12 +1,16 @@
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi import HTTPException, Depends, status
-from jose import JWTError, jwt
+import jwt
+from jwt import PyJWTError
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Dict, Optional
 import hashlib
 import hmac
 import secrets
+import time
+from bson import ObjectId
 from .config import settings
+from .database import get_database
 
 security = HTTPBearer(auto_error=False)
 
@@ -27,11 +31,39 @@ def verify_token(token: str) -> dict:
     try:
         payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
         return payload
-    except JWTError:
+    except PyJWTError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Your session has expired. Please sign in again."
         )
+
+# Accounts recently confirmed to still exist (user id -> when), so a deleted or deactivated account's
+# sessions stop working within a minute without a database read on every request
+_ACCOUNT_CHECK_SECONDS = 60
+_active_accounts: Dict[str, float] = {}
+
+
+async def _account_is_active(user_id: str) -> bool:
+    now = time.monotonic()
+    checked = _active_accounts.get(user_id)
+    if checked is not None and now - checked < _ACCOUNT_CHECK_SECONDS:
+        return True
+    if not ObjectId.is_valid(user_id):
+        return False
+    user = await get_database().users.find_one({"_id": ObjectId(user_id)}, {"is_active": 1})
+    if not user or user.get("is_active") is False:
+        _active_accounts.pop(user_id, None)
+        return False
+    if len(_active_accounts) > 10000:
+        _active_accounts.clear()
+    _active_accounts[user_id] = now
+    return True
+
+
+def forget_account(user_id: str) -> None:
+    """Call when an account is deleted: its tokens stop working immediately."""
+    _active_accounts.pop(user_id, None)
+
 
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
     """Get current authenticated user"""
@@ -48,7 +80,12 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials"
         )
-    
+    if not await _account_is_active(str(user_id)):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Your session has expired. Please sign in again."
+        )
+
     return {"user_id": user_id, "email": payload.get("email")}
 
 async def get_optional_user_id(credentials: HTTPAuthorizationCredentials = Depends(security)) -> Optional[str]:
@@ -58,7 +95,7 @@ async def get_optional_user_id(credentials: HTTPAuthorizationCredentials = Depen
         return None
     try:
         payload = jwt.decode(credentials.credentials, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
-    except JWTError:
+    except PyJWTError:
         return None
     return payload.get("sub")
 

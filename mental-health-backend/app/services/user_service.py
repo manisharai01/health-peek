@@ -1,6 +1,7 @@
 import asyncio
 from motor.motor_asyncio import AsyncIOMotorCollection
 from bson import ObjectId
+from pymongo.errors import DuplicateKeyError
 from typing import Dict, Optional
 import logging
 import re
@@ -74,7 +75,10 @@ class UserService:
             "created_at": utcnow(),
             "is_active": True,
         }
-        result = await self.users_collection.insert_one(user_doc)
+        try:
+            result = await self.users_collection.insert_one(user_doc)
+        except DuplicateKeyError:  # the same email registered at the same moment (unique index)
+            raise ValueError("User with this email already exists")
         user_doc["_id"] = result.inserted_id
         logger.info(f"Created user {result.inserted_id}")
         return self._public(user_doc)
@@ -121,6 +125,37 @@ class UserService:
         except Exception as e:
             logger.error(f"Error updating user: {e}")
             return False
+
+
+    async def check_password(self, user_id: str, password: str) -> bool:
+        """Whether `password` is this account's password (for confirming sensitive actions)."""
+        self._get_collections()
+        if not ObjectId.is_valid(user_id):
+            return False
+        user = await self.users_collection.find_one({"_id": ObjectId(user_id)}, {"password": 1})
+        stored = (user or {}).get("password") or _DUMMY_HASH
+        return bool(user) and await asyncio.to_thread(verify_password, password, stored)
+
+    async def delete_account(self, user_id: str) -> Dict[str, int]:
+        """
+        Permanently delete an account and everything stored for it: analyses, imported chats
+        (including unfinished uploads) and its article likes. Articles an admin wrote stay published.
+        """
+        db = get_database()
+        deleted = {}
+        imports = await db.chat_imports.find({"user_id": user_id}, {"_id": 1}).to_list(length=None)
+        import_ids = [str(i["_id"]) for i in imports]
+        if import_ids:
+            deleted["chat_import_messages"] = (
+                await db.chat_import_messages.delete_many({"import_id": {"$in": import_ids}})).deleted_count
+        for name in ("chat_imports", "chat_analyses", "analysis_history"):
+            deleted[name] = (await db[name].delete_many({"user_id": user_id})).deleted_count
+        await db.blog_posts.update_many({"liked_by": user_id, "likes": {"$gt": 0}}, {"$inc": {"likes": -1}})
+        await db.blog_posts.update_many({"liked_by": user_id}, {"$pull": {"liked_by": user_id}})
+        if ObjectId.is_valid(user_id):
+            deleted["users"] = (await db.users.delete_one({"_id": ObjectId(user_id)})).deleted_count
+        logger.info(f"Deleted account {user_id}: {deleted}")
+        return deleted
 
 
 # Singleton instance

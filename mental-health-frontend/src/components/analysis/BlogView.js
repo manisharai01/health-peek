@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { blogService } from '../../services';
 import { LoadingSpinner, ErrorAlert } from '../common';
-import { copyToClipboard } from './BlogArticleView';
+import { articleLink, copyToClipboard } from './BlogArticleView';
 import './BlogView.css';
 
 const BlogView = ({ blogId, onClose }) => {
@@ -43,7 +43,7 @@ const BlogView = ({ blogId, onClose }) => {
   };
 
   const handleShare = async () => {
-    const url = window.location.href;
+    const url = articleLink('guide', blogId);
     if (navigator.share) {
       try {
         await navigator.share({ title: blog?.title, text: blog?.summary, url });

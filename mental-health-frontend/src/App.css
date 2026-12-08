@@ -690,6 +690,7 @@
 
 .popup-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 16px;
   justify-content: center;
 }
@@ -704,6 +705,7 @@
   transition: all 0.3s ease;
   border: 2px solid transparent;
   min-width: 80px;
+  white-space: nowrap;
   box-shadow: 0 4px 12px rgba(3, 169, 244, 0.2);
 }
 
@@ -2544,12 +2546,14 @@
     padding: 0.75rem;
   }
   
-/* Main Content Area */
+/* Main Content Area.
+   No backdrop-filter (or transform/filter) here: it would make .main-content the containing block of the
+   position: fixed dialogs inside it (confirm dialogs, chat details, toasts), so on phones they were placed
+   relative to the whole page (off screen after scrolling) and the header stayed on top of them. */
 .main-content {
   flex: 1;
   padding: 40px;
   background: rgba(255, 255, 255, 0.05);
-  backdrop-filter: blur(10px);
   overflow-y: auto;
 }
 
@@ -4419,6 +4423,102 @@ body[data-theme="dark"] {
   color: #333;
 }
 
+/* Delete account (end of Export & Reports) */
+.account-danger-zone {
+  margin-top: 30px;
+  padding: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  background: #fff5f5;
+  border: 1px solid #fecaca;
+  border-radius: 12px;
+}
+
+.account-danger-zone h3 {
+  margin: 0 0 6px;
+  font-size: 18px;
+  color: #b91c1c;
+}
+
+.account-danger-zone p {
+  margin: 0;
+  max-width: 560px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: #4b5563;
+}
+
+.danger-btn {
+  padding: 10px 18px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #b91c1c;
+  background: #fff;
+  border: 1px solid #dc2626;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.danger-btn:hover,
+.danger-btn:focus-visible {
+  color: #fff;
+  background: #dc2626;
+}
+
+.popup-btn.confirm-btn.danger {
+  background: linear-gradient(135deg, #ef4444, #dc2626);
+  border-color: rgba(220, 38, 38, 0.4);
+  box-shadow: 0 4px 12px rgba(220, 38, 38, 0.25);
+}
+
+.popup-btn.confirm-btn.danger:hover:not(:disabled) {
+  background: linear-gradient(135deg, #dc2626, #b91c1c);
+  box-shadow: 0 6px 20px rgba(220, 38, 38, 0.35);
+}
+
+.popup-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.delete-account-modal .popup-content {
+  margin-bottom: 24px;
+  text-align: left;
+}
+
+.delete-account-modal label {
+  display: block;
+  margin: 16px 0 6px;
+  font-weight: 600;
+  color: #01579b;
+}
+
+.delete-account-modal input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  font-size: 16px;
+  border: 1px solid rgba(3, 169, 244, 0.4);
+  border-radius: 8px;
+}
+
+.popup-content .delete-account-error {
+  margin-top: 10px;
+  font-size: 14px;
+  color: #b91c1c;
+}
+
+@media (max-width: 480px) {
+  .account-danger-zone .danger-btn {
+    width: 100%;
+  }
+}
+
 /* Auth form */
 .password-field {
   position: relative;
@@ -4478,6 +4578,17 @@ body[data-theme="dark"] {
 [data-theme="dark"] .retry-btn { background: var(--accent-soft) !important; border-color: rgba(129, 140, 248, 0.4) !important; color: var(--text-strong) !important; }
 [data-theme="dark"] .export-note { background: var(--accent-soft) !important; border-color: rgba(129, 140, 248, 0.35) !important; }
 [data-theme="dark"] .export-note p { color: var(--text) !important; }
+[data-theme="dark"] .account-danger-zone { background: rgba(248, 113, 113, 0.08) !important; border-color: rgba(248, 113, 113, 0.4) !important; }
+[data-theme="dark"] .account-danger-zone h3 { color: var(--danger) !important; }
+[data-theme="dark"] .account-danger-zone p { color: var(--text) !important; }
+[data-theme="dark"] .danger-btn:hover,
+[data-theme="dark"] .danger-btn:focus-visible { background: rgba(248, 113, 113, 0.26) !important; }
+[data-theme="dark"] .popup-modal { background: var(--surface) !important; border-color: var(--border) !important; box-shadow: var(--shadow) !important; }
+[data-theme="dark"] .popup-header h3 { color: var(--text-strong) !important; text-shadow: none !important; }
+[data-theme="dark"] .popup-content p,
+[data-theme="dark"] .delete-account-modal label { color: var(--text) !important; }
+[data-theme="dark"] .popup-content .delete-account-error { color: var(--danger) !important; }
+[data-theme="dark"] .cancel-btn { background: var(--surface-2) !important; color: var(--text-strong) !important; border-color: var(--border) !important; }
 [data-theme="dark"] .export-range label { color: var(--text-strong) !important; }
 
 /* ---------- Tablet & phone (≤ 768px) ---------- */
@@ -4751,6 +4862,11 @@ body[data-theme="dark"] {
     min-width: 0;
     max-width: 380px;
     padding: 24px 20px;
+  }
+
+  /* Buttons share the row, or take a full row each when their labels don't fit side by side */
+  .popup-btn {
+    flex: 1 1 auto;
   }
 
   .login-left-panel {

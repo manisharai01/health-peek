@@ -278,6 +278,14 @@
   margin: 0 0 1rem;
 }
 
+.voice-unavailable {
+  margin-bottom: 1rem;
+}
+
+.voice-unavailable .error-alert {
+  margin-bottom: 0.5rem;
+}
+
 .voice-actions {
   display: flex;
   gap: 0.75rem;

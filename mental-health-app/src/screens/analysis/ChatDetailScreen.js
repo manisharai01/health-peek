@@ -43,7 +43,7 @@ function StatBox({ styles, label, value, small }) {
       <Text style={[styles.statValue, small && styles.statValueSm]} numberOfLines={1} adjustsFontSizeToFit>
         {value}
       </Text>
-      <Text style={styles.statLabel}>{label}</Text>
+      <Text style={styles.statLabel} numberOfLines={1} adjustsFontSizeToFit>{label}</Text>
     </View>
   );
 }
@@ -627,16 +627,19 @@ const makeStyles = (COLORS) => StyleSheet.create({
   },
   chipText: { ...FONTS.medium, fontSize: FONTS.sizes.sm, color: COLORS.primary },
 
+  // Label and value share a line; when they don't fit (large system text) the value moves to its own
+  // line on the right instead of being squeezed into a column one letter wide
   metricRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
-    gap: SPACING.md,
+    columnGap: SPACING.md,
     paddingVertical: SPACING.sm,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.divider,
   },
-  metricLabel: { ...FONTS.regular, fontSize: FONTS.sizes.md, color: COLORS.textSecondary },
-  metricValue: { ...FONTS.semiBold, fontSize: FONTS.sizes.md, color: COLORS.text, flexShrink: 1, textAlign: 'right' },
+  metricLabel: { ...FONTS.regular, fontSize: FONTS.sizes.md, color: COLORS.textSecondary, flexShrink: 1 },
+  metricValue: { ...FONTS.semiBold, fontSize: FONTS.sizes.md, color: COLORS.text, flexShrink: 1, marginLeft: 'auto', textAlign: 'right' },
 
   peakHoursRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm },
   peakHourChip: {

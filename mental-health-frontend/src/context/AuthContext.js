@@ -15,6 +15,8 @@ export const useAuth = () => {
 // setTimeout overflows above ~24.8 days, so long sessions are re-checked periodically
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
+export const ACCOUNT_DELETED_MESSAGE = 'Your account and all of its data have been deleted.';
+
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [token, setToken] = useState(null);
@@ -134,6 +136,12 @@ export const AuthProvider = ({ children }) => {
     endSession(null);
   }, [endSession]);
 
+  /** Delete the account on the server; the sign-in screen then confirms it. Throws if it wasn't deleted. */
+  const deleteAccount = useCallback(async (password) => {
+    await authService.deleteAccount(password);
+    endSession(ACCOUNT_DELETED_MESSAGE);
+  }, [endSession]);
+
   /** Merge profile changes (name, profile image) into the session user. */
   const updateUser = useCallback((changes) => {
     setUser((prev) => {
@@ -153,6 +161,7 @@ export const AuthProvider = ({ children }) => {
     login,
     register,
     logout,
+    deleteAccount,
     updateUser,
     authNotice,
     clearAuthNotice,

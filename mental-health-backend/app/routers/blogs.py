@@ -30,6 +30,9 @@ MAX_SECTIONS_JSON = 9_000_000         # sections may embed base64 images
 MAX_SECTION_IMAGE_CHARS = 2_900_000   # ~2 MB image as a data URI
 MAX_CATEGORY = 60
 LIST_LIMIT = 100
+# A post with a cover and section images: the whole request, and the sections text field on its own
+MAX_POST_REQUEST_BYTES = 14 * 1024 * 1024
+POST_FORM_LIMITS = {"max_part_size": MAX_SECTIONS_JSON + 1024 * 1024}
 
 
 def _object_id(blog_id: str) -> ObjectId:
@@ -168,7 +171,7 @@ async def get_admin_blog(blog_id: str, user_id: Optional[str] = Depends(get_opti
     return {"success": True, "blog": _serialize_blog(doc, user_id)}
 
 
-@router.post("/admin-posts")
+@router.post("/admin-posts", max_body_size=MAX_POST_REQUEST_BYTES, form_limits=POST_FORM_LIMITS)
 async def create_blog(
     title: str = Form(...),
     description: str = Form(...),
@@ -200,7 +203,7 @@ async def create_blog(
     return {"success": True, "message": "Blog created", "blog": _serialize_blog(blog_doc)}
 
 
-@router.put("/admin-posts/{blog_id}")
+@router.put("/admin-posts/{blog_id}", max_body_size=MAX_POST_REQUEST_BYTES, form_limits=POST_FORM_LIMITS)
 async def update_blog(
     blog_id: str,
     title: str = Form(...),

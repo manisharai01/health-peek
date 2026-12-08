@@ -12,6 +12,7 @@ import {
   Image,
   StatusBar,
   Animated,
+  useWindowDimensions,
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import MaterialIcons from 'react-native-vector-icons/MaterialIcons';
@@ -21,11 +22,15 @@ import { FONTS, SPACING, RADIUS, SHADOWS } from '../../theme';
 import { useTheme } from '../../context/ThemeContext';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Below this window height (small phones, any phone in landscape) the branding shrinks so the form starts on screen
+const COMPACT_HEIGHT = 700;
 
 export default function AuthScreen() {
   const { colors: COLORS, gradients: GRADIENTS } = useTheme();
   const styles = React.useMemo(() => makeStyles(COLORS, GRADIENTS), [COLORS, GRADIENTS]);
   const { login, register } = useAuth();
+  const { height: windowHeight } = useWindowDimensions();
+  const compact = windowHeight < COMPACT_HEIGHT;
   const [isLogin, setIsLogin] = useState(true);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -90,7 +95,7 @@ export default function AuthScreen() {
           {/* Dark Branding Panel */}
           <LinearGradient
             colors={[COLORS.darkBg, '#1a1f3a', COLORS.darkCard]}
-            style={styles.brandingPanel}
+            style={[styles.brandingPanel, compact && styles.brandingPanelCompact]}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 1 }}
           >
@@ -99,43 +104,45 @@ export default function AuthScreen() {
             <View style={[styles.orb, styles.orbCyan]} />
             <View style={[styles.orb, styles.orbGreen]} />
 
-            <View style={styles.logoContainer}>
-              <View style={styles.logoGlow} />
+            <View style={[styles.logoContainer, compact && styles.logoContainerCompact]}>
+              <View style={[styles.logoGlow, compact && styles.logoGlowCompact]} />
               <Image
                 source={require('../../assets/logo.png')}
-                style={styles.logo}
+                style={[styles.logo, compact && styles.logoCompact]}
                 resizeMode="contain"
               />
             </View>
-            <Text style={styles.appName}>Health Peek</Text>
-            <Text style={styles.tagline}>
-              AI-Powered Mental Health{"\n"}Chat Analyzer
+            <Text style={[styles.appName, compact && styles.appNameCompact]}>Health Peek</Text>
+            <Text style={[styles.tagline, compact && styles.taglineCompact]}>
+              {compact ? 'AI-Powered Mental Health Chat Analyzer' : 'AI-Powered Mental Health\nChat Analyzer'}
             </Text>
 
-            {/* Feature highlights */}
-            <Animated.View style={[styles.features, { opacity: fadeAnim, transform: [{ translateY: slideAnim }] }]}>
-              <View style={styles.featureRow}>
-                <LinearGradient
-                  colors={['#8B5CF6', '#A78BFA']}
-                  style={styles.featureDot}
-                />
-                <Text style={styles.featureText}>Sentiment & Emotion Analysis</Text>
-              </View>
-              <View style={styles.featureRow}>
-                <LinearGradient
-                  colors={['#06B6D4', '#22D3EE']}
-                  style={styles.featureDot}
-                />
-                <Text style={styles.featureText}>Mental Wellbeing Tracking</Text>
-              </View>
-              <View style={styles.featureRow}>
-                <LinearGradient
-                  colors={['#10B981', '#34D399']}
-                  style={styles.featureDot}
-                />
-                <Text style={styles.featureText}>Personalized Recommendations</Text>
-              </View>
-            </Animated.View>
+            {/* Feature highlights (left out on short screens) */}
+            {!compact && (
+              <Animated.View style={[styles.features, { opacity: fadeAnim, transform: [{ translateY: slideAnim }] }]}>
+                <View style={styles.featureRow}>
+                  <LinearGradient
+                    colors={['#8B5CF6', '#A78BFA']}
+                    style={styles.featureDot}
+                  />
+                  <Text style={styles.featureText}>Sentiment & Emotion Analysis</Text>
+                </View>
+                <View style={styles.featureRow}>
+                  <LinearGradient
+                    colors={['#06B6D4', '#22D3EE']}
+                    style={styles.featureDot}
+                  />
+                  <Text style={styles.featureText}>Mental Wellbeing Tracking</Text>
+                </View>
+                <View style={styles.featureRow}>
+                  <LinearGradient
+                    colors={['#10B981', '#34D399']}
+                    style={styles.featureDot}
+                  />
+                  <Text style={styles.featureText}>Personalized Recommendations</Text>
+                </View>
+              </Animated.View>
+            )}
           </LinearGradient>
 
           {/* White Form Panel */}
@@ -329,6 +336,31 @@ const makeStyles = (COLORS, GRADIENTS) => StyleSheet.create({
     backgroundColor: COLORS.accent,
     top: 60,
     left: 30,
+  },
+  brandingPanelCompact: {
+    paddingTop: Platform.OS === 'ios' ? 44 : 24,
+    paddingBottom: SPACING.xxl,
+  },
+  logoContainerCompact: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    marginBottom: SPACING.sm,
+  },
+  logoGlowCompact: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+  },
+  logoCompact: {
+    width: 38,
+    height: 38,
+  },
+  appNameCompact: {
+    fontSize: 26,
+  },
+  taglineCompact: {
+    marginBottom: 0,
   },
   logoContainer: {
     width: 96,
