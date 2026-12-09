@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import authService from '../src/services/authService';
+import authService, { readDeviceTokens } from '../src/services/authService';
 import { setUnauthorizedHandler } from '../src/services/api';
 import { CONFIG } from '../src/config';
 
@@ -46,5 +46,50 @@ describe('authService.deleteAccount', () => {
     });
     expect(await AsyncStorage.getItem(CONFIG.TOKEN_KEY)).toBe('token-123');
     expect(handler).not.toHaveBeenCalled();
+  });
+});
+
+describe('device tokens', () => {
+  beforeEach(async () => {
+    global.fetch = jest.fn();
+    await AsyncStorage.clear();
+  });
+
+  it('sends the tokens from earlier sign-ins and keeps the new one first', async () => {
+    await AsyncStorage.setItem(CONFIG.DEVICE_TOKENS_KEY, JSON.stringify(['old-a', 'old-b']));
+    global.fetch.mockResolvedValue(jsonResponse(200, { access_token: 'acc', user: { id: '1' }, device_token: 'new-c' }));
+
+    await authService.login(' Asha@Example.com ', 'pw');
+
+    expect(JSON.parse(global.fetch.mock.calls[0][1].body)).toEqual({
+      email: 'asha@example.com',
+      password: 'pw',
+      device_tokens: ['old-a', 'old-b'],
+    });
+    expect(JSON.parse(await AsyncStorage.getItem(CONFIG.DEVICE_TOKENS_KEY))).toEqual(['new-c', 'old-a', 'old-b']);
+  });
+
+  it('keeps at most five, without repeats, and keeps them after signing out', async () => {
+    await AsyncStorage.setItem(CONFIG.DEVICE_TOKENS_KEY, JSON.stringify(['t1', 't2', 't3', 't4', 't5']));
+    global.fetch.mockResolvedValue(jsonResponse(200, { access_token: 'acc', user: { id: '1' }, device_token: 't3' }));
+    await authService.login('a@b.co', 'pw');
+    expect(await readDeviceTokens()).toEqual(['t3', 't1', 't2', 't4', 't5']);
+
+    global.fetch.mockResolvedValue(jsonResponse(200, { access_token: 'acc', user: { id: '2' }, device_token: 't6' }));
+    await authService.register('new@b.co', 'pw', 'New');
+    expect(await readDeviceTokens()).toEqual(['t6', 't3', 't1', 't2', 't4']);
+
+    global.fetch.mockResolvedValue(jsonResponse(200, { message: 'ok' }));
+    await authService.logout();
+    expect(await AsyncStorage.getItem(CONFIG.TOKEN_KEY)).toBeNull();
+    expect(await readDeviceTokens()).toEqual(['t6', 't3', 't1', 't2', 't4']);
+  });
+
+  it('ignores a damaged list and older servers that send no token', async () => {
+    await AsyncStorage.setItem(CONFIG.DEVICE_TOKENS_KEY, '{not json');
+    global.fetch.mockResolvedValue(jsonResponse(200, { access_token: 'acc', user: { id: '1' } }));
+    await authService.login('a@b.co', 'pw');
+    expect(JSON.parse(global.fetch.mock.calls[0][1].body).device_tokens).toEqual([]);
+    expect(await AsyncStorage.getItem(CONFIG.DEVICE_TOKENS_KEY)).toBe('{not json');
   });
 });

@@ -85,7 +85,13 @@ class UserService:
 
     async def authenticate_user(self, email: str, password: str) -> Optional[Dict]:
         """Authenticate user credentials"""
-        user = await self.find_by_email(email)
+        return await self.check_credentials(await self.find_by_email(email), password)
+
+    async def check_credentials(self, user: Optional[Dict], password: str) -> Optional[Dict]:
+        """
+        The public user when `password` is right for `user` (a document from find_by_email, or None
+        for an unknown email: the password is still checked, so both take as long).
+        """
         stored = (user or {}).get("password") or _DUMMY_HASH
         valid = await asyncio.to_thread(verify_password, password, stored)
         if not user or not valid:

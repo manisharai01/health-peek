@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from typing import Annotated, Optional, List
 from datetime import datetime
 from bson import ObjectId
@@ -28,6 +28,16 @@ class UserCreate(BaseModel):
 class UserLogin(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=1, max_length=128)
+    # Device tokens this browser or phone got from earlier sign-ins (see core/security.py)
+    device_tokens: List[str] = Field(default_factory=list)
+
+    @field_validator("device_tokens", mode="before")
+    @classmethod
+    def _keep_a_few(cls, value):
+        """Never fail a sign-in over these: anything unexpected is just ignored."""
+        if not isinstance(value, list):
+            return []
+        return [t for t in value if isinstance(t, str) and 0 < len(t) <= 1000][:5]
 
 class UserResponse(BaseModel):
     id: str
@@ -55,7 +65,7 @@ class MessageRequest(BaseModel):
     language: Optional[str] = Field(None, max_length=40)  # ISO language code: 'hi', 'es', 'hinglish', etc.
 
 class BulkMessageRequest(BaseModel):
-    messages: List[Annotated[str, Field(max_length=5000)]] = Field(..., min_length=1, max_length=100)
+    messages: List[Annotated[str, Field(max_length=5000)]] = Field(..., min_length=1, max_length=50)
     language: Optional[str] = Field(None, max_length=40)  # ISO language code; applied to all messages
 
 class AnalysisResponse(BaseModel):

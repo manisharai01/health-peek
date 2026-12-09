@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from app.core.config import settings
 from app.core.rate_limit import voice_daily_limiter, voice_limiter
 from app.core.security import get_current_user
+from app.core.storage import storage_guard
 from app.services.analysis_service import analysis_service
 from app.services.sentiment_service import sentiment_service
 from app.services.voice_service import VoiceError, voice_service
@@ -64,6 +65,7 @@ async def analyze_voice(
     _ensure_available()
     voice_limiter.check(current_user["user_id"])
     voice_daily_limiter.check(current_user["user_id"])
+    await storage_guard.ensure_room(large=False)
     audio = await _read_audio(file)
     try:
         result = await voice_service.transcribe_and_analyze(

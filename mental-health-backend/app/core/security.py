@@ -3,7 +3,7 @@ from fastapi import HTTPException, Depends, status
 import jwt
 from jwt import PyJWTError
 from datetime import datetime, timedelta
-from typing import Dict, Optional
+from typing import Dict, Iterable, Optional, Tuple
 import hashlib
 import hmac
 import secrets
@@ -13,6 +13,45 @@ from .config import settings
 from .database import get_database
 
 security = HTTPBearer(auto_error=False)
+
+# ── Device tokens ─────────────────────────────────────────────────────────────
+# A browser or phone that signs in to an account gets a long-lived device token for it (kept when
+# the user signs out). Wrong passwords sent with that token count only against that device, so
+# nobody can lock the owner out of their own devices by failing to sign in on purpose; devices the
+# account has never used share the stricter per-account limit. (OWASP: "Slow Down Online Guessing
+# Attacks with Device Cookies".) Device tokens are signed with their own key: they never work as
+# sessions, and sessions never work as device tokens.
+DEVICE_TOKEN_DAYS = 365
+MAX_DEVICE_TOKENS = 5          # a shared device keeps tokens for a few accounts
+_DEVICE_KEY = hmac.new(settings.JWT_SECRET.encode(), b"health-peek device tokens v1", hashlib.sha256).hexdigest()
+
+
+def _account_tag(user_id: str) -> str:
+    """Which account a device token is for, without putting the account id in it."""
+    return hmac.new(_DEVICE_KEY.encode(), str(user_id).encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def create_device_token(user_id: str) -> str:
+    claims = {
+        "typ": "device",
+        "acct": _account_tag(user_id),
+        "did": secrets.token_urlsafe(12),
+        "exp": int(time.time()) + DEVICE_TOKEN_DAYS * 86400,
+    }
+    return jwt.encode(claims, _DEVICE_KEY, algorithm="HS256")
+
+
+def trusted_device(tokens: Iterable[str], user_id: str) -> Optional[Tuple[str, str]]:
+    """(device id, token) for the first of `tokens` issued to this account, else None."""
+    tag = _account_tag(user_id)
+    for token in list(tokens or [])[:MAX_DEVICE_TOKENS]:
+        try:
+            claims = jwt.decode(token, _DEVICE_KEY, algorithms=["HS256"])
+        except PyJWTError:
+            continue
+        if claims.get("typ") == "device" and claims.get("did") and hmac.compare_digest(str(claims.get("acct", "")), tag):
+            return str(claims["did"]), token
+    return None
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     """Create JWT access token"""

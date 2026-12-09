@@ -298,7 +298,7 @@ EMOJI_EMOTIONS: Dict[str, str] = {
     "😢": "sadness", "😭": "sadness", "😔": "sadness", "😞": "sadness", "☹️": "sadness", "☹": "sadness",
     "🙁": "sadness", "💔": "sadness", "😿": "sadness", "🥺": "sadness", "😡": "anger",
     "😠": "anger", "🤬": "anger", "😤": "anger", "😰": "anxiety", "😟": "anxiety",
-    "😥": "anxiety", "😬": "anxiety", "😨": "fear", "😱": "fear", "😩": "stress", "😫": "stress",
+    "😬": "anxiety", "😨": "fear", "😱": "fear", "😩": "stress", "😫": "stress",
     "😓": "stress", "😮‍💨": "stress", "🤢": "disgust", "🤮": "disgust", "😳": "guilt",
     "😒": "anger", "🙄": "anger", "😥": "sadness", "🤩": "excitement", "👍": "optimism",
     "💪": "optimism", "✨": "optimism", "🌟": "optimism",

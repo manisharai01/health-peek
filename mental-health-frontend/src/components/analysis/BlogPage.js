@@ -36,6 +36,11 @@ const BlogPage = ({ initialArticleId = null }) => {
   // Which posts this user has liked: reported by the server per account (`liked` on each post)
   const [likedIds, setLikedIds] = useState(() => new Set());
   const [likingId, setLikingId] = useState(null);
+  // The list has no article text or full-size pictures: whole posts are fetched when opened (by id)
+  const [fullPosts, setFullPosts] = useState({});
+  const [postError, setPostError] = useState(null);
+  const [postAttempt, setPostAttempt] = useState(0);
+  const [openingEditId, setOpeningEditId] = useState(null);
   const [toast, setToast] = useState(null);
   const toastTimer = useRef(null);
 
@@ -71,6 +76,38 @@ const BlogPage = ({ initialArticleId = null }) => {
     loadData();
   }, [loadData]);
 
+  const loadFullPost = useCallback(async (id) => {
+    const res = await blogService.getAdminBlog(id);
+    if (!res?.blog) throw new Error("We couldn't load this article. Please try again.");
+    setFullPosts((prev) => ({ ...prev, [id]: res.blog }));
+    return res.blog;
+  }, []);
+
+  useEffect(() => {
+    if (!viewingBlogId || fullPosts[viewingBlogId]) return undefined;
+    let cancelled = false;
+    setPostError(null);
+    loadFullPost(viewingBlogId).catch((err) => {
+      if (!cancelled) setPostError(err?.message || "We couldn't load this article. Please try again.");
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewingBlogId, fullPosts, postAttempt, loadFullPost]);
+
+  const openEditor = async (article) => {
+    if (openingEditId) return;
+    setOpeningEditId(article.id);
+    try {
+      setEditingBlog(fullPosts[article.id] || (await loadFullPost(article.id)));
+      setShowAdminForm(true);
+    } catch (err) {
+      showToast(err?.message || "Couldn't open this article for editing.", 'error');
+    } finally {
+      setOpeningEditId(null);
+    }
+  };
+
   useEffect(() => {
     const id = pendingArticleId.current;
     if (!id || loading || loadFailed) return; // after a failed load, "Try again" still opens it
@@ -83,6 +120,7 @@ const BlogPage = ({ initialArticleId = null }) => {
     const wasEditing = !!editingBlog;
     setShowAdminForm(false);
     setEditingBlog(null);
+    setFullPosts({});
     loadData();
     showToast(wasEditing ? 'Article updated.' : 'Article published.');
   };
@@ -129,10 +167,21 @@ const BlogPage = ({ initialArticleId = null }) => {
   const viewingBlog = viewingBlogId ? adminBlogs.find((b) => b.id === viewingBlogId) : null;
 
   if (viewingBlog) {
+    const fullPost = fullPosts[viewingBlog.id];
     return (
       <BlogArticleView
-        blog={viewingBlog}
-        onClose={() => setViewingBlogId(null)}
+        // Likes change on the list entry; the rest comes from the whole post once it has loaded
+        blog={fullPost ? { ...fullPost, likes: viewingBlog.likes } : viewingBlog}
+        loading={!fullPost && !postError}
+        error={fullPost ? null : postError}
+        onRetry={() => {
+          setPostError(null);
+          setPostAttempt((n) => n + 1);
+        }}
+        onClose={() => {
+          setViewingBlogId(null);
+          setPostError(null);
+        }}
         onLike={() => handleLike(viewingBlog.id)}
         isLiked={likedIds.has(viewingBlog.id)}
         isLiking={likingId === viewingBlog.id}
@@ -273,10 +322,8 @@ const BlogPage = ({ initialArticleId = null }) => {
                               <button
                                 type="button"
                                 className="edit-btn"
-                                onClick={() => {
-                                  setEditingBlog(article);
-                                  setShowAdminForm(true);
-                                }}
+                                onClick={() => openEditor(article)}
+                                disabled={openingEditId === article.id}
                                 title="Edit"
                                 aria-label="Edit article"
                               >

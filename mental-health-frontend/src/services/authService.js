@@ -2,6 +2,29 @@ import { ApiService } from './base';
 
 const TOKEN_KEY = 'authToken';
 const USER_KEY = 'user';
+// Device tokens from earlier sign-ins on this browser (one per account, newest first). They are kept
+// after signing out: with one, wrong passwords typed elsewhere can't lock this browser out of the account.
+const DEVICE_TOKENS_KEY = 'deviceTokens';
+const MAX_DEVICE_TOKENS = 5;
+
+export const readDeviceTokens = () => {
+  try {
+    const tokens = JSON.parse(localStorage.getItem(DEVICE_TOKENS_KEY) || '[]');
+    return Array.isArray(tokens) ? tokens.filter((t) => typeof t === 'string' && t).slice(0, MAX_DEVICE_TOKENS) : [];
+  } catch {
+    return [];
+  }
+};
+
+export const rememberDeviceToken = (token) => {
+  if (typeof token !== 'string' || !token) return;
+  const tokens = [token, ...readDeviceTokens().filter((t) => t !== token)].slice(0, MAX_DEVICE_TOKENS);
+  try {
+    localStorage.setItem(DEVICE_TOKENS_KEY, JSON.stringify(tokens));
+  } catch {
+    /* storage unavailable: sign-in still works, just without the protection */
+  }
+};
 
 /** Normalise the backend user object; `name` is kept for older UI code. */
 export const normalizeUser = (raw) => {
@@ -33,15 +56,17 @@ export const getTokenExpiry = (token) => {
 
 export class AuthService extends ApiService {
   async login(email, password) {
-    return this.request('/auth/login', {
+    const data = await this.request('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email: email.trim(), password }),
+      body: JSON.stringify({ email: email.trim(), password, device_tokens: readDeviceTokens() }),
       skipAuthExpiry: true,
     });
+    rememberDeviceToken(data?.device_token);
+    return data;
   }
 
   async register(email, password, fullName = null) {
-    return this.request('/auth/register', {
+    const data = await this.request('/auth/register', {
       method: 'POST',
       body: JSON.stringify({
         email: email.trim(),
@@ -50,6 +75,8 @@ export class AuthService extends ApiService {
       }),
       skipAuthExpiry: true,
     });
+    rememberDeviceToken(data?.device_token);
+    return data;
   }
 
   /** Best-effort server logout; local state is always cleared. */

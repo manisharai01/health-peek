@@ -182,8 +182,16 @@ export default function ChatDetailScreen({ route, navigation }) {
         <View style={[styles.healthBanner, healthConf && { borderColor: healthConf.color + '55', backgroundColor: healthConf.color + '14' }]}>
           {score !== null ? (
             <View style={[styles.scoreCircle, healthConf && { borderColor: healthConf.color }]}>
-              <Text style={[styles.scoreValue, healthConf && { color: healthConf.color }]}>{score}</Text>
-              <Text style={styles.scoreMax}>/100</Text>
+              {/* The ring is 64 dp: with large system text the numbers shrink instead of wrapping ("10" / "0") */}
+              <Text
+                style={[styles.scoreValue, healthConf && { color: healthConf.color }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                maxFontSizeMultiplier={1.4}
+              >
+                {score}
+              </Text>
+              <Text style={styles.scoreMax} numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.4}>/100</Text>
             </View>
           ) : (
             <MaterialIcons name={healthConf.icon} size={32} color={healthConf.color} />

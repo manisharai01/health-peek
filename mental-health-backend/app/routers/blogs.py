@@ -4,20 +4,24 @@ Supports admin CRUD operations with MongoDB storage,
 built-in articles (used by recommendations) and RSS feed aggregation.
 """
 
+import asyncio
 import base64
 import json
 import logging
 from typing import Dict, Optional
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 
 from app.core.config import settings
 from app.core.database import get_database
+from app.core.rate_limit import client_ip, public_read_limiter
 from app.core.security import get_current_user, get_optional_user_id
+from app.core.storage import storage_guard
 from app.data.blog_data import get_all_blogs, get_blog_by_id, get_blogs_by_category, get_blogs_by_tag
 from app.services.rss_service import fetch_mental_health_rss
 from app.services.user_service import normalize_email
+from app.utils.images import thumbnail_data_uri
 from app.utils.serialization import utc_iso, utcnow
 
 router = APIRouter(prefix="/blogs", tags=["blogs"])
@@ -30,6 +34,9 @@ MAX_SECTIONS_JSON = 9_000_000         # sections may embed base64 images
 MAX_SECTION_IMAGE_CHARS = 2_900_000   # ~2 MB image as a data URI
 MAX_CATEGORY = 60
 LIST_LIMIT = 100
+# The list leaves out each post's text and full-size pictures (one post can hold several MB of images):
+# it shows a small cover preview, and the apps fetch the whole post when it is opened
+LIST_PROJECTION = {"content": 0, "sections": 0, "liked_by": 0, "cover_image": 0}
 # A post with a cover and section images: the whole request, and the sections text field on its own
 MAX_POST_REQUEST_BYTES = 14 * 1024 * 1024
 POST_FORM_LIMITS = {"max_part_size": MAX_SECTIONS_JSON + 1024 * 1024}
@@ -131,6 +138,30 @@ async def _read_cover(cover_image: Optional[UploadFile]) -> Optional[str]:
     return f"data:{content_type};base64,{base64.b64encode(img_bytes).decode()}"
 
 
+async def _cover_preview(cover: Optional[str]) -> str:
+    """The list's cover picture: a small JPEG for an uploaded image ("" when there is none)."""
+    if not cover:
+        return ""
+    if cover.startswith(("https://", "http://")):
+        return cover if len(cover) <= 2000 else ""
+    return await asyncio.to_thread(thumbnail_data_uri, cover)
+
+
+async def backfill_cover_previews() -> None:
+    """Make list previews for posts saved before previews existed (runs at startup)."""
+    db = get_database()
+    try:
+        made = 0
+        async for doc in db.blog_posts.find({"cover_thumb": {"$exists": False}}, {"cover_image": 1}):
+            preview = await _cover_preview(doc.get("cover_image"))
+            await db.blog_posts.update_one({"_id": doc["_id"]}, {"$set": {"cover_thumb": preview}})
+            made += 1
+        if made:
+            logger.info(f"Made cover previews for {made} articles")
+    except Exception as e:
+        logger.warning(f"Could not make article cover previews: {e}")
+
+
 @router.get("/rss")
 async def get_rss_articles():
     """Mental-health articles from public RSS feeds (cached; curated fallback when feeds are unreachable)."""
@@ -143,14 +174,25 @@ async def get_rss_articles():
 
 
 @router.get("/admin-posts")
-async def list_admin_blogs(user_id: Optional[str] = Depends(get_optional_user_id)):
-    """List admin-posted blogs from MongoDB (newest first); `liked` is set for a signed-in reader."""
+async def list_admin_blogs(request: Request, user_id: Optional[str] = Depends(get_optional_user_id)):
+    """
+    Published articles, newest first, without their text and full-size pictures (GET
+    /admin-posts/{id} has those). `liked` is set for a signed-in reader.
+    """
+    public_read_limiter.check(client_ip(request))
     try:
         db = get_database()
-        blogs = []
-        cursor = db.blog_posts.find({}).sort("created_at", -1).limit(LIST_LIMIT)
-        async for doc in cursor:
-            blogs.append(_serialize_blog(doc, user_id))
+        docs = await db.blog_posts.find({}, LIST_PROJECTION).sort("created_at", -1).limit(LIST_LIMIT).to_list(LIST_LIMIT)
+        ids = [doc["_id"] for doc in docs]
+        liked = set()
+        if user_id and ids:
+            liked = {d["_id"] async for d in db.blog_posts.find({"_id": {"$in": ids}, "liked_by": user_id}, {"_id": 1})}
+        # Posts that have no preview yet (saved before previews existed; the startup job adds them)
+        covers = {}
+        missing = [doc["_id"] for doc in docs if "cover_thumb" not in doc]
+        if missing:
+            covers = {d["_id"]: d.get("cover_image") async for d in db.blog_posts.find({"_id": {"$in": missing}}, {"cover_image": 1})}
+        blogs = [_serialize_summary(doc, doc["_id"] in liked, covers.get(doc["_id"])) for doc in docs]
         return {"success": True, "count": len(blogs), "blogs": blogs}
     except Exception as e:
         logger.error(f"Error listing admin blogs: {e}")
@@ -158,8 +200,9 @@ async def list_admin_blogs(user_id: Optional[str] = Depends(get_optional_user_id
 
 
 @router.get("/admin-posts/{blog_id}")
-async def get_admin_blog(blog_id: str, user_id: Optional[str] = Depends(get_optional_user_id)):
+async def get_admin_blog(blog_id: str, request: Request, user_id: Optional[str] = Depends(get_optional_user_id)):
     """Get a single admin blog post by ID; `liked` is set for a signed-in reader."""
+    public_read_limiter.check(client_ip(request))
     oid = _object_id(blog_id)
     try:
         doc = await get_database().blog_posts.find_one({"_id": oid})
@@ -183,6 +226,8 @@ async def create_blog(
 ):
     """Create a new blog post (admin only)."""
     admin = await _require_admin(current_user)
+    await storage_guard.ensure_room(large=False)
+    cover = await _read_cover(cover_image)
     now = utcnow()
     blog_doc = {
         "title": _clean_text(title, "Title", MAX_TITLE, required=True),
@@ -190,7 +235,8 @@ async def create_blog(
         "content": _clean_text(content, "Content", MAX_CONTENT),
         "category": _clean_text(category, "Category", MAX_CATEGORY) or "Mental Health",
         "sections": _parse_sections(sections_json),
-        "cover_image": await _read_cover(cover_image),
+        "cover_image": cover,
+        "cover_thumb": await _cover_preview(cover),
         "author_id": str(admin["_id"]),
         "author_name": admin.get("full_name") or "Health Peek Team",
         "likes": 0,
@@ -217,6 +263,7 @@ async def update_blog(
 ):
     """Update a blog post (admin only)."""
     await _require_admin(current_user)
+    await storage_guard.ensure_room(large=False)
     oid = _object_id(blog_id)
     db = get_database()
 
@@ -231,8 +278,10 @@ async def update_blog(
     cover = await _read_cover(cover_image)
     if cover:
         update_data["cover_image"] = cover
+        update_data["cover_thumb"] = await _cover_preview(cover)
     elif remove_cover:
         update_data["cover_image"] = None
+        update_data["cover_thumb"] = ""
 
     result = await db.blog_posts.update_one({"_id": oid}, {"$set": update_data})
     if result.matched_count == 0:
@@ -306,6 +355,27 @@ async def get_blog(blog_id: str) -> Dict:
     if not blog:
         raise HTTPException(status_code=404, detail="Article not found")
     return {"success": True, "blog": blog}
+
+
+def _serialize_summary(doc: dict, liked: bool, cover_fallback: Optional[str] = None) -> dict:
+    """A list entry: no text or sections, and the small cover preview as `cover_image`."""
+    created = doc.get("created_at") or utcnow()
+    updated = doc.get("updated_at") or created
+    cover = doc.get("cover_thumb")
+    if cover is None:
+        cover = cover_fallback
+    return {
+        "id": str(doc["_id"]),
+        "title": doc.get("title", ""),
+        "description": doc.get("description", ""),
+        "category": doc.get("category", "Mental Health"),
+        "cover_image": cover or None,
+        "author_name": doc.get("author_name") or "Health Peek Team",
+        "likes": doc.get("likes", 0),
+        "liked": liked,
+        "created_at": utc_iso(created),
+        "updated_at": utc_iso(updated),
+    }
 
 
 def _serialize_blog(doc: dict, user_id: Optional[str] = None) -> dict:

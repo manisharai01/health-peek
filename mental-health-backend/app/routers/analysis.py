@@ -14,8 +14,11 @@ from ..services.chat_parser import chat_parser
 from ..services.chat_analyzer import chat_analyzer, ConversationAccumulator, match_participant
 from ..services.language_service import language_service
 from ..services.user_service import user_service
-from ..core.rate_limit import analysis_limiter, chat_part_limiter, chat_preview_limiter, import_limiter
+from ..core.rate_limit import (
+    analysis_daily_limiter, analysis_limiter, chat_part_limiter, chat_preview_limiter, import_limiter,
+)
 from ..core.security import get_current_user
+from ..core.storage import storage_guard
 from ..core.database import get_database
 from ..core.config import settings
 from ..utils.serialization import json_safe, utcnow, local_day_bounds_utc
@@ -55,6 +58,14 @@ async def get_supported_languages():
 
 # ── Single / bulk message analysis ────────────────────────────────────────────
 
+def _limit_analyses(user_id: str, count: int) -> None:
+    """Per-minute and per-day limits on saved analyses (429 before anything is counted)."""
+    analysis_limiter.ensure_allowed(user_id, count)
+    analysis_daily_limiter.ensure_allowed(user_id, count)
+    analysis_limiter.record(user_id, count)
+    analysis_daily_limiter.record(user_id, count)
+
+
 async def _analyze_and_save(user_id: str, message: str, language: Optional[str]) -> AnalysisResponse:
     result = await sentiment_service.analyze_full(message, language)
     analysis_id = await analysis_service.save_analysis(
@@ -85,7 +96,8 @@ async def _analyze_and_save(user_id: str, message: str, language: Optional[str])
 @router.post("/analyze", response_model=AnalysisResponse)
 async def analyze_message(request: MessageRequest, current_user: dict = Depends(get_current_user)):
     """Analyze a single message for sentiment, emotions and risk"""
-    analysis_limiter.check(current_user["user_id"])
+    _limit_analyses(current_user["user_id"], 1)
+    await storage_guard.ensure_room(large=False)
     message = request.message.strip()
     if not message:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Please enter a message to analyze")
@@ -99,12 +111,13 @@ async def analyze_message(request: MessageRequest, current_user: dict = Depends(
 @router.post("/analyze-bulk", response_model=BulkAnalysisResponse)
 async def analyze_bulk_messages(request: BulkMessageRequest, current_user: dict = Depends(get_current_user)):
     """Analyze multiple messages in bulk"""
-    analysis_limiter.check(current_user["user_id"])
     messages = [m.strip() for m in request.messages if m and m.strip()]
     if not messages:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No messages to analyze")
     if any(len(m) > 5000 for m in messages):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Each message must be under 5000 characters")
+    _limit_analyses(current_user["user_id"], len(messages))  # every message is saved: each one counts
+    await storage_guard.ensure_room(large=True)
     try:
         results = []
         sentiment_counts = {"positive": 0, "negative": 0, "neutral": 0}
@@ -310,12 +323,37 @@ async def preview_chat_import(request: ChatPreviewRequest, current_user: dict = 
     return preview
 
 
+# ── Per-account storage ───────────────────────────────────────────────────────
+
+async def _history_room(db, user_id: str) -> int:
+    """How many more messages this account may keep in its history."""
+    return settings.MAX_HISTORY_DOCS_PER_USER - await db.analysis_history.count_documents({"user_id": user_id})
+
+
+async def _ensure_room_for_import(user_id: str) -> None:
+    """One account can't fill the shared database: refuse new imports past its share, or when it's nearly full."""
+    await storage_guard.ensure_room(large=True)
+    db = get_database()
+    if await db.chat_analyses.count_documents({"user_id": user_id}) >= settings.MAX_CHATS_PER_USER:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"You have {settings.MAX_CHATS_PER_USER} imported chats, the most an account can keep. "
+                   "Please delete some older imported chats, then try again.",
+        )
+    if await _history_room(db, user_id) <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Your history is full. Please delete some older imported chats, then try again.",
+        )
+
+
 # ── Single-request chat import (small chats; kept for older clients) ─────────
 
 @router.post("/import-chat", response_model=ChatAnalysisResponse, max_body_size=settings.MAX_CHAT_IMPORT_REQUEST_BYTES)
 async def import_and_analyze_chat(request: ChatImportRequest, current_user: dict = Depends(get_current_user)):
     """Import and analyze a whole chat in one request (use the chunked endpoints for big chats)"""
     import_limiter.check(current_user["user_id"])
+    await _ensure_room_for_import(current_user["user_id"])
     if len(request.content) > settings.MAX_CHAT_IMPORT_CHARS:
         raise HTTPException(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
@@ -358,7 +396,8 @@ async def import_and_analyze_chat(request: ChatImportRequest, current_user: dict
                     doc = _history_doc(msg, current_user["user_id"], analysis_id, request.tz_offset)
                     if doc:
                         history_docs.append(doc)
-            history_docs = history_docs[-settings.MAX_HISTORY_DOCS_PER_IMPORT:]
+            keep = min(settings.MAX_HISTORY_DOCS_PER_IMPORT, await _history_room(db, current_user["user_id"]))
+            history_docs = history_docs[-keep:] if keep > 0 else []
             if history_docs:
                 await db.analysis_history.insert_many(history_docs)
         analysis["summary"]["saved_to_dashboard"] = len(history_docs)
@@ -384,6 +423,9 @@ IMPORT_SORT = [("timestamp", 1), ("chunk", 1), ("seq", 1)]  # same order as a st
 IMPORT_BATCH_SIZE = 2000
 IMPORT_MAX_ATTEMPTS = 3
 _import_jobs: Dict[str, asyncio.Task] = {}
+# Imports analysed at the same time (MAX_CONCURRENT_IMPORTS); the others wait in _waiting_imports
+_import_slots = asyncio.Semaphore(max(1, settings.MAX_CONCURRENT_IMPORTS))
+_waiting_imports: set = set()
 
 
 class ChatImportError(Exception):
@@ -423,9 +465,19 @@ def _ensure_import_job(import_id: str, user_id: str) -> None:
     """Start the analysis job unless it is already running in this process."""
     if import_id in _import_jobs:
         return
-    task = asyncio.create_task(_run_import_job(import_id, user_id))
+    task = asyncio.create_task(_run_import_job_when_free(import_id, user_id))
     _import_jobs[import_id] = task
     task.add_done_callback(lambda _: _import_jobs.pop(import_id, None))
+
+
+async def _run_import_job_when_free(import_id: str, user_id: str) -> None:
+    _waiting_imports.add(import_id)
+    try:
+        async with _import_slots:
+            _waiting_imports.discard(import_id)
+            await _run_import_job(import_id, user_id)
+    finally:
+        _waiting_imports.discard(import_id)
 
 
 async def _run_import_job(import_id: str, user_id: str) -> None:
@@ -464,7 +516,8 @@ async def _run_import_job(import_id: str, user_id: str) -> None:
         senders = await db.chat_import_messages.distinct("sender", query)
         you = match_participant(session.get("current_user_name"), senders)
         your_total = await db.chat_import_messages.count_documents({**query, "sender": you}) if you else 0
-        skip_before = max(0, your_total - settings.MAX_HISTORY_DOCS_PER_IMPORT)  # keep the most recent ones
+        keep = max(0, min(settings.MAX_HISTORY_DOCS_PER_IMPORT, await _history_room(db, user_id)))
+        skip_before = max(0, your_total - keep)  # keep the most recent ones
         tz_offset = session.get("tz_offset")
 
         accumulator = ConversationAccumulator(total, you or session.get("current_user_name"), language,
@@ -535,6 +588,7 @@ async def _run_import_job(import_id: str, user_id: str) -> None:
 async def start_chat_import(request: ChatImportStartRequest, current_user: dict = Depends(get_current_user)):
     """Begin a chat import of any size; upload it with /import-chat/{id}/chunk, then call /finish"""
     import_limiter.check(current_user["user_id"])
+    await _ensure_room_for_import(current_user["user_id"])
     db = get_database()
     user_id = current_user["user_id"]
     now = utcnow()
@@ -585,6 +639,7 @@ async def upload_chat_chunk(import_id: str, request: ChatImportChunkRequest, cur
             detail="This chat is too long to import. Please export a shorter date range."
         )
 
+    await storage_guard.ensure_room(large=True)
     db = get_database()
     session = await _get_import_session(db, import_id, current_user["user_id"])
     if session["status"] != "uploading":
@@ -609,6 +664,7 @@ async def upload_chat_chunk(import_id: str, request: ChatImportChunkRequest, cur
     # A retried part may have been partly stored by the failed attempt
     await db.chat_import_messages.delete_many({"import_id": import_id, "chunk": request.index})
     if messages:
+        storage_guard.note_write(len(request.content) * 2 + len(messages) * 150)
         await db.chat_import_messages.insert_many([
             {
                 "import_id": import_id, "chunk": request.index, "seq": seq,
@@ -669,6 +725,7 @@ async def get_chat_import_status(import_id: str, current_user: dict = Depends(ge
         "status": session["status"],
         "processed": session.get("processed", 0),
         "total": session.get("total_messages", 0),
+        "queued": import_id in _waiting_imports,  # waiting for other imports to finish
     }
     if session["status"] == "failed":
         response["error"] = session.get("error") or "The import failed. Please try again."

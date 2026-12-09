@@ -66,12 +66,13 @@ async def lifespan(app: FastAPI):
         from app.services.rss_service import warm_cache
         warmup = asyncio.create_task(warm_cache())
     cleanup = asyncio.create_task(analysis.purge_stale_imports())
+    previews = asyncio.create_task(blogs.backfill_cover_previews())
     await warn_unclaimed_admin_emails()
 
     yield
 
     logger.info("Shutting down...")
-    for task in (warmup, cleanup):
+    for task in (warmup, cleanup, previews):
         if task and not task.done():
             task.cancel()
     await close_mongo_connection()
@@ -120,11 +121,13 @@ class SecurityHeadersMiddleware:
 
 app.add_middleware(SecurityHeadersMiddleware)
 
-# The API authenticates with bearer tokens (no cookies), so any origin may call it.
-# (Added last so it wraps everything else and error responses also carry CORS headers.)
+# Browsers may call the API only from the web app's site (and local development); the mobile apps
+# don't send an Origin and aren't affected. (Added last so it wraps everything else and error
+# responses also carry CORS headers.)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.CORS_ORIGINS,
+    allow_origin_regex=settings.CORS_ORIGIN_REGEX,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],

@@ -70,7 +70,11 @@ const formatLongDate = (value) => {
     : '';
 };
 
-const BlogArticleView = ({ blog, onClose, onLike, isLiked, isLiking = false }) => {
+/**
+ * `blog` may first be the list entry (title, description, small cover) while the whole post loads:
+ * `loading` shows placeholders for the text, `error` a message with `onRetry`.
+ */
+const BlogArticleView = ({ blog, onClose, onLike, isLiked, isLiking = false, loading = false, error = null, onRetry }) => {
   const [shareStatus, setShareStatus] = useState(null);
   const timer = useRef(null);
 
@@ -145,6 +149,25 @@ const BlogArticleView = ({ blog, onClose, onLike, isLiked, isLiking = false }) =
           </div>
         </header>
 
+        {loading && (
+          <div className="article-loading" role="status" aria-label="Loading the article">
+            <div className="skeleton-line" />
+            <div className="skeleton-line" />
+            <div className="skeleton-line short" />
+          </div>
+        )}
+
+        {!loading && error && (
+          <div className="article-load-error" role="alert">
+            <p>{error}</p>
+            {onRetry && (
+              <button type="button" className="retry-btn" onClick={onRetry}>
+                Try again
+              </button>
+            )}
+          </div>
+        )}
+
         {blog.content && (
           <div className="article-content-body">
             <ReactMarkdown>{preserveLineBreaks(blog.content)}</ReactMarkdown>
@@ -175,7 +198,7 @@ const BlogArticleView = ({ blog, onClose, onLike, isLiked, isLiking = false }) =
           </section>
         ))}
 
-        {!blog.content && sections.length === 0 && (
+        {!loading && !error && !blog.content && sections.length === 0 && (
           <p className="article-empty-body">This article doesn&apos;t have any more content yet.</p>
         )}
 

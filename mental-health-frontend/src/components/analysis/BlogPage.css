@@ -986,6 +986,24 @@
   font-style: italic;
 }
 
+/* While the whole article loads (the list only has its title, summary and a small cover) */
+.article-loading {
+  margin: 8px 0 24px;
+}
+
+.article-load-error {
+  margin: 8px 0 24px;
+  color: #b91c1c;
+}
+
+.article-load-error .retry-btn {
+  margin-top: 8px;
+}
+
+[data-theme="dark"] .article-load-error {
+  color: #fca5a5;
+}
+
 /* ─── Admin editor: cover actions and sections ─── */
 
 /* Matches the uppercase field labels used elsewhere in the form */

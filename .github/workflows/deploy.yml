@@ -18,6 +18,10 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # Don't leave a repo-write token in .git/config for npm packages' install/build scripts to find;
+          # the deploy step below brings its own token.
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

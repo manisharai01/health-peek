@@ -14,6 +14,7 @@ from typing import Dict, Optional
 import httpx
 
 from ..core.config import settings
+from .groq_quota import ModelCooldown
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,7 @@ class VoiceService:
     def __init__(self):
         self.model = None
         self.local_ready = False
+        self.cooldown = ModelCooldown()   # models whose free Groq quota is used up for now
 
     @property
     def engine(self) -> Optional[str]:
@@ -128,19 +130,16 @@ class VoiceService:
 
     async def _transcribe_groq(self, audio_data: bytes, name: str, content_type: Optional[str],
                                language: Optional[str]) -> Dict:
-        data = {"model": settings.GROQ_WHISPER_MODEL, "response_format": "verbose_json", "temperature": "0"}
-        if language and len(language) == 2:
-            data["language"] = language
-        files = {"file": (name, audio_data, (content_type or "application/octet-stream").split(";")[0])}
-        try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
-                resp = await client.post(GROQ_TRANSCRIBE_URL, data=data, files=files,
-                                         headers={"Authorization": f"Bearer {settings.GROQ_API_KEY}"})
-        except httpx.TimeoutException:
-            raise VoiceError(504, "Transcription took too long. Please try a shorter recording.")
-        except httpx.HTTPError as e:
-            logger.error(f"Groq transcription request failed: {e}")
-            raise VoiceError(503, "Voice analysis is temporarily unavailable. Please try again shortly.")
+        # Each Groq model has its own free quota: when the main one is used up, the fallback model is used
+        models = self.cooldown.available([settings.GROQ_WHISPER_MODEL, settings.GROQ_WHISPER_FALLBACK_MODEL])
+        if not models:
+            raise VoiceError(429, "Voice analysis is busy right now. Please try again in a minute.")
+        for model in models:
+            resp = await self._post_groq(model, audio_data, name, content_type, language)
+            if resp.status_code != 429:
+                break
+            seconds = self.cooldown.pause(model, resp.headers.get("retry-after"))
+            logger.warning(f"Groq quota reached for {model}: not using it for {seconds:.0f}s")
 
         if resp.status_code != 200:
             logger.warning(f"Groq transcription error {resp.status_code}: {resp.text[:300]}")
@@ -163,6 +162,23 @@ class VoiceService:
             text = ""
         detected = str(payload.get("language") or "").lower()
         return {"text": text, "language": WHISPER_LANGUAGE_CODES.get(detected, detected[:2] or language or "en")}
+
+    @staticmethod
+    async def _post_groq(model: str, audio_data: bytes, name: str, content_type: Optional[str],
+                         language: Optional[str]) -> httpx.Response:
+        data = {"model": model, "response_format": "verbose_json", "temperature": "0"}
+        if language and len(language) == 2:
+            data["language"] = language
+        files = {"file": (name, audio_data, (content_type or "application/octet-stream").split(";")[0])}
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as client:
+                return await client.post(GROQ_TRANSCRIBE_URL, data=data, files=files,
+                                         headers={"Authorization": f"Bearer {settings.GROQ_API_KEY}"})
+        except httpx.TimeoutException:
+            raise VoiceError(504, "Transcription took too long. Please try a shorter recording.")
+        except httpx.HTTPError as e:
+            logger.error(f"Groq transcription request failed: {e}")
+            raise VoiceError(503, "Voice analysis is temporarily unavailable. Please try again shortly.")
 
     async def transcribe_and_analyze(self, audio_data: bytes, sentiment_service, analysis_service, user_id: str,
                                      filename: Optional[str] = None, content_type: Optional[str] = None,

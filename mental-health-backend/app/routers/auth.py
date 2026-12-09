@@ -3,9 +3,11 @@ from ..models.schemas import AccountDeleteRequest, UserCreate, UserLogin, UserRe
 from ..services.user_service import normalize_email, user_service
 from ..core.config import settings
 from ..core.rate_limit import (
-    GLOBAL, client_ip, login_failure_limiter, login_ip_limiter, login_limiter, register_global_limiter, register_limiter,
+    GLOBAL, client_ip, device_failure_limiter, login_failure_limiter, login_ip_failure_limiter, login_ip_limiter,
+    login_limiter, password_check_limiter, profile_limiter, register_global_limiter, register_limiter,
 )
-from ..core.security import create_access_token, forget_account, get_current_user
+from ..core.security import create_access_token, create_device_token, forget_account, get_current_user, trusted_device
+from ..core.storage import storage_guard
 from ..utils.serialization import as_utc
 import logging
 
@@ -14,12 +16,14 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
-def _token_response(user: dict) -> dict:
+def _token_response(user: dict, device_token: str) -> dict:
     access_token = create_access_token(data={"sub": user["id"], "email": user["email"]})
     return {
         "access_token": access_token,
         "token_type": "bearer",
         "expires_in": settings.JWT_EXPIRATION_HOURS * 3600,
+        # Kept by the app after signing out and sent with later sign-ins (see core/security.py)
+        "device_token": device_token,
         "user": {
             "id": user["id"],
             "email": user["email"],
@@ -49,9 +53,10 @@ async def register(user_data: UserCreate, request: Request):
     register_global_limiter.check(GLOBAL)
     if user_data.profile_image:
         _check_profile_image(user_data.profile_image)
+    await storage_guard.ensure_room(large=False)
     try:
         user = await user_service.create_user(user_data)
-        return _token_response(user)
+        return _token_response(user, create_device_token(user["id"]))
     except ValueError as e:
         if "already exists" in str(e).lower():
             raise HTTPException(
@@ -76,10 +81,25 @@ async def login(credentials: UserLogin, request: Request):
     email = normalize_email(credentials.email)
     login_limiter.check(f"{ip}:{email}")
     login_ip_limiter.check(ip)
-    # Guessing one account's password from many addresses still runs into this per-account limit
-    login_failure_limiter.ensure_allowed(email)
     try:
-        user = await user_service.authenticate_user(credentials.email, credentials.password)
+        account = await user_service.find_by_email(email)
+    except Exception as e:
+        logger.error(f"Login error: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="We're experiencing technical difficulties. Please try again in a moment."
+        )
+    # Wrong passwords from a device that has signed in to this account before count only against that
+    # device. From anywhere else they count against the account (however many addresses the guesses
+    # come from) and the address (one password tried on many accounts). So a password guesser can't
+    # lock the owner out of the phone or browser they normally use.
+    device = trusted_device(credentials.device_tokens, str(account["_id"])) if account else None
+    guards = ([(device_failure_limiter, device[0])] if device
+              else [(login_failure_limiter, email), (login_ip_failure_limiter, ip)])
+    for limiter, key in guards:
+        limiter.ensure_allowed(key)
+    try:
+        user = await user_service.check_credentials(account, credentials.password)
     except Exception as e:
         logger.error(f"Login error: {e}")
         raise HTTPException(
@@ -87,12 +107,13 @@ async def login(credentials: UserLogin, request: Request):
             detail="We're experiencing technical difficulties. Please try again in a moment."
         )
     if not user:
-        login_failure_limiter.record(email)
+        for limiter, key in guards:
+            limiter.record(key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password. Please check your credentials and try again."
         )
-    return _token_response(user)
+    return _token_response(user, device[1] if device else create_device_token(user["id"]))
 
 
 @router.get("/me", response_model=UserResponse)
@@ -121,10 +142,10 @@ async def delete_account(body: AccountDeleteRequest, current_user: dict = Depend
     user = await user_service.get_user_by_id(user_id)
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Your session has expired. Please sign in again.")
-    email = normalize_email(user["email"])
-    login_failure_limiter.ensure_allowed(email)
+    # Its own limit: wrong passwords here don't count towards (or lock) signing in
+    password_check_limiter.ensure_allowed(user_id)
     if not await user_service.check_password(user_id, body.password):
-        login_failure_limiter.record(email)
+        password_check_limiter.record(user_id)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="That password isn't right.")
     try:
         await user_service.delete_account(user_id)
@@ -150,16 +171,18 @@ def _check_profile_image(image: str) -> None:
     if len(image) > settings.MAX_PROFILE_IMAGE_CHARS:
         raise HTTPException(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail="That image is too large. Please choose a smaller picture (under 1 MB)."
+            detail="That image is too large. Please choose a smaller picture (under 300 KB)."
         )
 
 
 @router.put("/profile", response_model=UserResponse, max_body_size=settings.MAX_PROFILE_REQUEST_BYTES)
 async def update_profile(user_update: UserUpdate, current_user: dict = Depends(get_current_user)):
     """Update user profile information"""
+    profile_limiter.check(current_user["user_id"])
     data = user_update.model_dump(exclude_unset=True)
     if data.get("profile_image"):
         _check_profile_image(data["profile_image"])
+        await storage_guard.ensure_room(large=False)
     if not await user_service.update_user(current_user["user_id"], data):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Failed to update profile")
     user = await user_service.get_user_by_id(current_user["user_id"])
@@ -172,9 +195,11 @@ async def update_profile(user_update: UserUpdate, current_user: dict = Depends(g
 async def update_profile_image(profile_data: dict, current_user: dict = Depends(get_current_user)):
     """Update user profile image"""
     profile_image = profile_data.get("profile_image")
+    profile_limiter.check(current_user["user_id"])
     if not profile_image or not isinstance(profile_image, str):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Profile image is required")
     _check_profile_image(profile_image)
+    await storage_guard.ensure_room(large=False)
     if not await user_service.update_user(current_user["user_id"], {"profile_image": profile_image}):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Failed to update profile image")
     return {"message": "Profile image updated successfully", "profile_image": profile_image}

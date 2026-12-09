@@ -4,9 +4,37 @@ import { CONFIG } from '../config';
 
 const normalizeEmail = (email) => String(email || '').trim().toLowerCase();
 
+// Device tokens from earlier sign-ins on this phone (one per account, newest first). They are kept after
+// signing out: with one, wrong passwords typed elsewhere can't lock this phone out of the account.
+const MAX_DEVICE_TOKENS = 5;
+
+export async function readDeviceTokens() {
+  try {
+    const tokens = JSON.parse((await AsyncStorage.getItem(CONFIG.DEVICE_TOKENS_KEY)) || '[]');
+    return Array.isArray(tokens) ? tokens.filter((t) => typeof t === 'string' && t).slice(0, MAX_DEVICE_TOKENS) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function rememberDeviceToken(token) {
+  if (typeof token !== 'string' || !token) return;
+  try {
+    const tokens = [token, ...(await readDeviceTokens()).filter((t) => t !== token)].slice(0, MAX_DEVICE_TOKENS);
+    await AsyncStorage.setItem(CONFIG.DEVICE_TOKENS_KEY, JSON.stringify(tokens));
+  } catch {
+    // storage unavailable: sign-in still works, just without the protection
+  }
+}
+
 const authService = {
   async login(email, password) {
-    const data = await api.post('/auth/login', { email: normalizeEmail(email), password });
+    const data = await api.post('/auth/login', {
+      email: normalizeEmail(email),
+      password,
+      device_tokens: await readDeviceTokens(),
+    });
+    await rememberDeviceToken(data?.device_token);
     await this.setAuth(data.access_token, data.user);
     return data;
   },
@@ -17,6 +45,7 @@ const authService = {
       password,
       full_name: (full_name || '').trim(),
     });
+    await rememberDeviceToken(data?.device_token);
     await this.setAuth(data.access_token, data.user);
     return data;
   },

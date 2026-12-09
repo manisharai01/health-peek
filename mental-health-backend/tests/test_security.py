@@ -93,9 +93,12 @@ def test_rate_limits_use_the_address_set_by_the_proxy(client):
 
 
 def test_password_spraying_from_one_address_is_limited(client):
+    """One password tried on many accounts from one address: 40 failures per 15 minutes."""
     codes = [client.post("/auth/login", json={"email": f"person{i}@example.com", "password": "Summer2026"},
-                         headers={"CF-Connecting-IP": "198.51.100.9"}).status_code for i in range(31)]
-    assert codes[:30] == [401] * 30 and codes[30] == 429
+                         headers={"CF-Connecting-IP": "198.51.100.9"}).status_code for i in range(41)]
+    assert codes[:40] == [401] * 40 and codes[40] == 429
+    assert "from this network" in client.post("/auth/login", json={
+        "email": "someone@example.com", "password": "x"}, headers={"CF-Connecting-IP": "198.51.100.9"}).json()["detail"]
 
 
 def test_register_checks_the_profile_image(client):

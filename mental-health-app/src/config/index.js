@@ -13,9 +13,10 @@ export const CONFIG = {
   APP_VERSION: '1.0.0',
   TOKEN_KEY: 'authToken',
   USER_KEY: 'user',
+  DEVICE_TOKENS_KEY: 'deviceTokens', // kept after signing out (see authService)
   MAX_MESSAGE_LENGTH: 5000,
   MAX_COMPANION_MESSAGE_LENGTH: 2000,
-  MAX_BULK_MESSAGES: 100,
+  MAX_BULK_MESSAGES: 50,
   MAX_HISTORY_ITEMS: 100,
   TIME_RANGES: ['7d', '30d', '90d'],
   REPORT_TIME_RANGES: ['7d', '30d', '90d', 'all'],

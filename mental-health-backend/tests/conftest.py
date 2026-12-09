@@ -51,10 +51,17 @@ def client():
 
 @pytest.fixture(autouse=True)
 def clean_state(client):
-    """Empty database, fresh rate limits and no Groq key before every test."""
+    """Empty database, fresh rate limits, Groq quotas and storage checks, and no Groq key before every test."""
+    from app.core.storage import storage_guard
+    from app.services.companion_service import companion_service
+    from app.services.voice_service import voice_service
+
     _clear_all(_mock_client["health_peek_test"])
     for limiter in ALL_LIMITERS:
         limiter.reset()
+    storage_guard.reset()
+    companion_service.cooldown.reset()
+    voice_service.cooldown.reset()
     original_key = settings.GROQ_API_KEY
     settings.GROQ_API_KEY = ""
     yield

@@ -11,12 +11,13 @@ import hashlib
 import logging
 from collections import Counter, defaultdict
 from datetime import timedelta
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import httpx
 
 from ..core.config import settings
 from ..utils.serialization import utcnow
+from .groq_quota import ModelCooldown
 from .text_analysis import text_engine
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,9 @@ def _clean_history(conversation_history: List[Dict]) -> List[Dict]:
 
 
 class CompanionService:
+
+    def __init__(self):
+        self.cooldown = ModelCooldown()   # models whose free Groq quota is used up for now
 
     @property
     def api_key(self) -> str:
@@ -242,22 +246,48 @@ Your personality & rules:
         return _pick(FALLBACK_REPLIES[bucket], message)
 
     async def _call_llm(self, messages: List[Dict]) -> Optional[str]:
+        """
+        A reply from Groq, or None. Each Groq model has its own free quota: when the main model's is
+        used up, the fallback model answers until it comes back.
+        """
+        for model in self.cooldown.available([settings.GROQ_CHAT_MODEL, settings.GROQ_CHAT_FALLBACK_MODEL]):
+            outcome, value = await self._call_model(model, messages)
+            if outcome == "ok":
+                return value
+            if outcome == "quota":
+                seconds = self.cooldown.pause(model, value)
+                logger.warning(f"Groq quota reached for {model}: trying other options for {seconds:.0f}s")
+                continue
+            if outcome == "timeout":
+                return None  # a second slow call would keep the person waiting too long
+        return None
+
+    async def _call_model(self, model: str, messages: List[Dict]) -> Tuple[str, Optional[object]]:
+        """("ok", reply) | ("quota", Retry-After header) | ("timeout", None) | ("error", None)"""
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as client:
                 resp = await client.post(
                     GROQ_API_URL,
                     headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
-                    json={"model": settings.GROQ_CHAT_MODEL, "messages": messages, "max_tokens": 300,
-                          "temperature": 0.8},
+                    json={"model": model, "messages": messages, "max_tokens": 300, "temperature": 0.8},
                 )
-            if resp.status_code != 200:
-                logger.error(f"Groq chat error {resp.status_code}: {resp.text[:300]}")
-                return None
-            reply = (resp.json()["choices"][0]["message"]["content"] or "").strip()
-            return reply or None
+        except httpx.TimeoutException:
+            logger.error(f"Groq chat timed out ({model})")
+            return "timeout", None
         except Exception as e:
-            logger.error(f"Companion chat error: {e}")
-            return None
+            logger.error(f"Companion chat error ({model}): {e}")
+            return "error", None
+        if resp.status_code == 429:
+            return "quota", resp.headers.get("retry-after")
+        if resp.status_code != 200:
+            logger.error(f"Groq chat error {resp.status_code} ({model}): {resp.text[:300]}")
+            return "error", None
+        try:
+            reply = (resp.json()["choices"][0]["message"]["content"] or "").strip()
+        except (ValueError, KeyError, IndexError, TypeError) as e:
+            logger.error(f"Unexpected Groq chat response ({model}): {e}")
+            return "error", None
+        return ("ok", reply) if reply else ("error", None)
 
     async def chat(self, user_id: str, message: str, conversation_history: List[Dict]) -> Dict:
         """Screen for risk, build context, call the LLM (or fall back) → {reply, crisis, resources}"""

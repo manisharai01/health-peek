@@ -92,15 +92,25 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        // Your own upload key. Put the four HEALTH_PEEK_UPLOAD_* values in ~/.gradle/gradle.properties
+        // (never in this repo); see https://reactnative.dev/docs/signed-apk-android.
+        if (project.hasProperty('HEALTH_PEEK_UPLOAD_STORE_FILE')) {
+            release {
+                storeFile file(HEALTH_PEEK_UPLOAD_STORE_FILE)
+                storePassword HEALTH_PEEK_UPLOAD_STORE_PASSWORD
+                keyAlias HEALTH_PEEK_UPLOAD_KEY_ALIAS
+                keyPassword HEALTH_PEEK_UPLOAD_KEY_PASSWORD
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            // Without your own key, release builds fall back to the debug key, which is public (it is in
+            // this repo): fine for testing, but anyone could sign an "update" with it, so never share those APKs.
+            signingConfig project.hasProperty('HEALTH_PEEK_UPLOAD_STORE_FILE') ? signingConfigs.release : signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
         }
